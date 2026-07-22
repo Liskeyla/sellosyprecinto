@@ -18,6 +18,15 @@ type ScreenKey =
   | "reporteDevolucion"
   | "catalogosSellos";
 type SealActivity = "LIBRE" | "USADO" | "ROTO" | "DEVUELTO" | "REPOSICION";
+/** Estatus de gestión (Fase 2) visible en reporte de stock. */
+type SealEstatus =
+  | "HABILITADO"
+  | "INHABILITADO"
+  | "ASISTENCIA"
+  | "REPOSICION_SELLO"
+  | "EXPORTACION";
+/** Origen del USADO: DP (asistencia), CL (reposición sello), EXP (exportación). */
+type UsadoOrigen = "" | "DP" | "CL" | "EXP";
 
 interface LotRow {
   id: string;
@@ -33,6 +42,10 @@ interface LotRow {
   textoPosterior: string;
   caja: number;
   bodega: string;
+  /** Si estado DESPACHADO: datos del despacho (persona, solicitante, garita/depósito). */
+  despachoPersona?: string;
+  despachoSolicitadoPor?: string;
+  despachoGaritaDeposito?: string;
 }
 
 interface SealStockRow {
@@ -58,6 +71,115 @@ interface SealStockRow {
   comentarios: string;
   /** Lote del cual proviene el codigo (despacho); vacio si alta manual. */
   sourceCodigoLote: string;
+  /** Estado del contenedor respecto al patio (Fase 2). Cuando SALIO_PATIO se bloquea la edición. */
+  estadoPatio?: "DENTRO_PATIO" | "SALIO_PATIO" | "";
+  /** Estatus de gestión (Fase 2). Si no está definido se deriva de actividad/danado. */
+  estatus?: SealEstatus;
+  /** Origen del USADO: DP (asistencia), CL (reposición sello), EXP (exportación). */
+  usadoOrigen?: UsadoOrigen;
+  /** Texto descriptivo: "Sello devuelto" / "Sello no devuelto" / "". */
+  selloDevueltoTxt?: string;
+  /** Cliente registrado (auto desde ingreso exportación). */
+  clienteFinal?: string;
+  /** Texto adicional cuando el cliente se lo llevó. */
+  clienteNotaSeLoLlevo?: string;
+}
+
+/** Mapea fila de stock a estatus visible (Fase 2). */
+function deriveSealEstatus(row: SealStockRow): SealEstatus {
+  if (row.estatus) return row.estatus;
+  if (row.inhabilitado || row.danado === "SI" || row.actividad === "ROTO") {
+    return "INHABILITADO";
+  }
+  if (row.actividad === "USADO") {
+    if (row.usadoOrigen === "DP") return "ASISTENCIA";
+    if (row.usadoOrigen === "CL") return "REPOSICION_SELLO";
+    return "EXPORTACION";
+  }
+  return "HABILITADO";
+}
+
+const SEAL_ESTATUS_OPTIONS: { value: SealEstatus; label: string; color: string }[] = [
+  { value: "HABILITADO", label: "Habilitado", color: "blue" },
+  { value: "INHABILITADO", label: "Inhabilitado", color: "red" },
+  { value: "ASISTENCIA", label: "Asistencia", color: "yellow" },
+  { value: "REPOSICION_SELLO", label: "Reposición sello", color: "orange" },
+  { value: "EXPORTACION", label: "Exportación", color: "green" }
+];
+
+function sealEstatusBadgeClass(e: SealEstatus): string {
+  switch (e) {
+    case "HABILITADO":
+      return "info";
+    case "INHABILITADO":
+      return "warn";
+    case "ASISTENCIA":
+      return "yellow";
+    case "REPOSICION_SELLO":
+      return "orange";
+    case "EXPORTACION":
+      return "ok";
+  }
+}
+
+/** Etiqueta de Actividad para tabla de stock (Libre, Dañado, Usado DP, Usado CL, Usado Expo). */
+type SealActividadUI = "LIBRE" | "DANADO" | "USADO_DP" | "USADO_CL" | "USADO_EXP";
+
+const SEAL_ACTIVIDAD_UI_OPTIONS: { value: SealActividadUI; label: string }[] = [
+  { value: "LIBRE", label: "Libre" },
+  { value: "DANADO", label: "Dañado" },
+  { value: "USADO_DP", label: "Usado DP" },
+  { value: "USADO_CL", label: "Usado CL" },
+  { value: "USADO_EXP", label: "Usado Expo" }
+];
+
+function deriveSealActividadUI(row: SealStockRow): SealActividadUI {
+  if (row.actividad === "ROTO" || row.danado === "SI" || row.inhabilitado) return "DANADO";
+  if (row.actividad === "USADO") {
+    if (row.usadoOrigen === "DP") return "USADO_DP";
+    if (row.usadoOrigen === "CL") return "USADO_CL";
+    return "USADO_EXP";
+  }
+  return "LIBRE";
+}
+
+function applySealActividadUI(row: SealStockRow, ui: SealActividadUI): void {
+  switch (ui) {
+    case "LIBRE":
+      row.actividad = "LIBRE";
+      row.danado = "NO";
+      row.inhabilitado = false;
+      row.usadoOrigen = "";
+      row.estatus = "HABILITADO";
+      break;
+    case "DANADO":
+      row.actividad = "ROTO";
+      row.danado = "SI";
+      row.inhabilitado = true;
+      row.estatus = "INHABILITADO";
+      break;
+    case "USADO_DP":
+      row.actividad = "USADO";
+      row.danado = "NO";
+      row.inhabilitado = false;
+      row.usadoOrigen = "DP";
+      row.estatus = "ASISTENCIA";
+      break;
+    case "USADO_CL":
+      row.actividad = "USADO";
+      row.danado = "NO";
+      row.inhabilitado = false;
+      row.usadoOrigen = "CL";
+      row.estatus = "REPOSICION_SELLO";
+      break;
+    case "USADO_EXP":
+      row.actividad = "USADO";
+      row.danado = "NO";
+      row.inhabilitado = false;
+      row.usadoOrigen = "EXP";
+      row.estatus = "EXPORTACION";
+      break;
+  }
 }
 
 type DevolucionTipoMov = "RECHAZO" | "DEVOLUCION" | "REP_INTERNA";
@@ -110,8 +232,18 @@ interface DevolucionRechazoReportRow {
   turnoReposicion?: string;
   inspectorInternoSi?: boolean;
   inspectorInternoNombre?: string;
-  repInternaEstado?: "CERRADO" | "ABIERTO" | "";
+  repInternaEstado?: "CERRADO" | "ABIERTO" | "MANUAL" | "AUTO" | "";
   requiereReposicionRechazo?: boolean;
+  /** Fecha en que el inspector registró el movimiento (reemplaza Fecha Salida en el reporte). */
+  fechaInspeccion?: string;
+  /** Mapa tipoSello -> código asignado en el evento (Ventolera / Plástico / Kit / Cable / Metal, etc.). */
+  sellosPorTipo?: Record<string, string>;
+  /** Sub-tipo cuando tipoMovimiento = REP_INTERNA: INTERNO o ASISTENCIA. */
+  repInternaSubtipo?: "INTERNO" | "ASISTENCIA" | "";
+  /** Rol de quien reporta el sello dañado: Inspector Interno, Inspector Externo, Chofer. */
+  rolReporteDanado?: "INSPECTOR_INTERNO" | "INSPECTOR_EXTERNO" | "CHOFER" | "";
+  /** Nombre escrito del usuario que reporta el sello dañado. */
+  nombreReporteDanado?: string;
 }
 
 interface ExportTurnData {
@@ -246,6 +378,7 @@ interface CargaFilterState {
   tipoPatio: string;
   tipoSello: string;
   estado: LotState | "";
+  codigoLote: string;
 }
 
 let cargaFilterState: CargaFilterState = {
@@ -254,7 +387,8 @@ let cargaFilterState: CargaFilterState = {
   naviera: "",
   tipoPatio: "",
   tipoSello: "",
-  estado: ""
+  estado: "",
+  codigoLote: ""
 };
 
 let filteredLots: LotRow[] = [];
@@ -689,10 +823,10 @@ function applyDevolucionLayoutFromDom(): void {
   }
 
   bloqueCont?.removeAttribute("hidden");
-  repEstBlock?.toggleAttribute("hidden", mov !== "REP_INTERNA");
   secD?.toggleAttribute("hidden", mov !== "DEVOLUCION");
   secR?.toggleAttribute("hidden", mov !== "RECHAZO");
-  secRep?.toggleAttribute("hidden", mov !== "REP_INTERNA");
+  secRep?.setAttribute("hidden", "");
+  repEstBlock?.setAttribute("hidden", "");
 }
 
 function refreshDevolucionNavieroDerivedFields(): void {
@@ -1109,6 +1243,12 @@ function applyCargaFilters(): void {
     }
     if (cargaFilterState.tipoSello && lot.tipoSello !== cargaFilterState.tipoSello) return false;
     if (cargaFilterState.estado && lot.estado !== cargaFilterState.estado) return false;
+    if (
+      cargaFilterState.codigoLote &&
+      !lot.codigoLote.toLowerCase().includes(cargaFilterState.codigoLote.toLowerCase())
+    ) {
+      return false;
+    }
     return true;
   });
 }
@@ -1305,6 +1445,1184 @@ let exportSealRows: ExportSealFormRow[] = [];
 let exportNoAplicaSellosTurn = false;
 const exportIngresoRows: ExportIngresoRegistroRow[] = [];
 const exportSalidaRows: ExportSalidaRow[] = [];
+
+/* ============================================================================
+ * Devolución / Rechazo (tablas que extraen sellos del stock) + Rep. Interna
+ * ==========================================================================*/
+
+/** Fila de la tabla "Sellos registrados" (devolución/rechazo). */
+interface DevSelloRegistradoRow {
+  id: string;
+  tipoSello: string;
+  codigoSello: string;
+  caja: string;
+  selloDevuelto: "SI" | "NO" | "";
+  estatusFisico: "OPERATIVO" | "DAÑADO" | "";
+  clienteSeLoLlevo: boolean;
+  fotoDataUrl: string;
+}
+
+/** Fila de la tabla "Sellos para nueva exportación" (reposición). */
+interface DevSelloNuevoRow {
+  id: string;
+  tipoSello: string;
+  codigoNuevo: string;
+  codigoAntiguo: string;
+  fotoDataUrl: string;
+}
+
+/** Fila simplificada de "Sellos registrados" para Rep. Interna. */
+interface RepIntSelloRegistradoRow {
+  id: string;
+  tipoSello: string;
+  codigoSello: string;
+  caja: string;
+  selloDanado: boolean;
+  fotoDataUrl: string;
+}
+
+/** Fila simplificada de "Sellos nuevos" (stock LIBRE manual) para Rep. Interna. */
+interface RepIntSelloNuevoRow {
+  id: string;
+  tipoSello: string;
+  codigoSello: string;
+  caja: string;
+  fotoDataUrl: string;
+}
+
+let devSellosRegistrados: DevSelloRegistradoRow[] = [];
+let devSellosNuevos: DevSelloNuevoRow[] = [];
+let devDevNoAplicaRepo = false;
+let devRechazoNoAplicaRepo = false;
+
+let isRepInternaDialogOpen = false;
+let repInternaDialogAbort: AbortController | null = null;
+let repIntSellosRegistrados: RepIntSelloRegistradoRow[] = [];
+let repIntSellosNuevos: RepIntSelloNuevoRow[] = [];
+/** Sub-tipo del modal Registrar Rep. Interna: Interno o Asistencia. */
+let repInternaSubtipoSel: "INTERNO" | "ASISTENCIA" | "" = "";
+/** Turno seleccionado en Rep. Interna; "MANUAL" si el usuario eligió manual. */
+let repIntTurnoSel = "";
+/** Cliente manual elegido cuando turno es MANUAL. */
+let repIntClienteManualSel = "";
+
+/** Contenedor asociado a un ingreso de exportación. */
+function ingresoContenedorSimulado(ing: ExportIngresoRegistroRow): string {
+  return (ing.contenedor || "").trim();
+}
+
+/** Sellos en stock USADO asociados a un ingreso de exportación (por contenedor/booking). */
+function stockSellosUsadosPorIngresoExport(ing: ExportIngresoRegistroRow): SealStockRow[] {
+  const cont = (ing.contenedor || "").trim();
+  const booking = (ing.booking || "").trim();
+  return sealStockRows
+    .filter(
+      (s) =>
+        s.actividad === "USADO" &&
+        ((cont && s.contenedor === cont) || (booking && s.booking === booking))
+    )
+    .sort((a, b) => a.codigoSello.localeCompare(b.codigoSello));
+}
+
+function createDevSelloRegistradoRow(seed?: Partial<DevSelloRegistradoRow>): DevSelloRegistradoRow {
+  return {
+    id: crypto.randomUUID(),
+    tipoSello: seed?.tipoSello || "",
+    codigoSello: seed?.codigoSello || "",
+    caja: seed?.caja || "",
+    selloDevuelto: seed?.selloDevuelto ?? "",
+    estatusFisico: seed?.estatusFisico ?? "",
+    clienteSeLoLlevo: seed?.clienteSeLoLlevo ?? false,
+    fotoDataUrl: seed?.fotoDataUrl || ""
+  };
+}
+
+function createDevSelloNuevoRow(seed?: Partial<DevSelloNuevoRow>): DevSelloNuevoRow {
+  return {
+    id: crypto.randomUUID(),
+    tipoSello: seed?.tipoSello || "",
+    codigoNuevo: seed?.codigoNuevo || "",
+    codigoAntiguo: seed?.codigoAntiguo || "",
+    fotoDataUrl: seed?.fotoDataUrl || ""
+  };
+}
+
+function resetDevSellosRegistradosNuevos(): void {
+  devSellosRegistrados = [];
+  devSellosNuevos = [];
+  devDevNoAplicaRepo = false;
+  devRechazoNoAplicaRepo = false;
+}
+
+/** Pre-carga "Sellos registrados" desde stock USADO del contenedor. */
+function loadDevSellosRegistradosFromContenedor(contenedor: string): void {
+  const c = (contenedor || "").trim();
+  if (!c) {
+    devSellosRegistrados = [];
+    return;
+  }
+  const usados = sealStockRows.filter((s) => s.contenedor === c && s.actividad === "USADO");
+  devSellosRegistrados = usados.map((s) =>
+    createDevSelloRegistradoRow({
+      tipoSello: s.tipoSello,
+      codigoSello: s.codigoSello,
+      caja: String(s.caja)
+    })
+  );
+}
+
+/**
+ * Pre-carga "Sellos para nueva exportación" a partir de los sellos usados en la
+ * cola de ingreso de exportación (por booking o turno). Cada sello genera una fila
+ * con tipo pre-lleno y código antiguo pre-lleno; el usuario elige el código nuevo.
+ */
+function loadDevSellosNuevosFromIngreso(opts: { booking?: string; turno?: string }): void {
+  const booking = (opts.booking || "").trim();
+  const turno = (opts.turno || "").trim();
+  if (!booking && !turno) {
+    devSellosNuevos = [];
+    return;
+  }
+  const ing = exportIngresoRows.find(
+    (x) => (booking && x.booking === booking) || (turno && x.turno === turno)
+  );
+  if (!ing) {
+    devSellosNuevos = [];
+    return;
+  }
+  const usados = stockSellosUsadosPorIngresoExport(ing);
+  devSellosNuevos = usados.map((s) =>
+    createDevSelloNuevoRow({
+      tipoSello: s.tipoSello,
+      codigoAntiguo: s.codigoSello,
+      codigoNuevo: ""
+    })
+  );
+}
+
+/** Filas HTML para la tabla "Sellos registrados" (devolución/rechazo). */
+function htmlDevSellosRegistradosRows(): string {
+  if (devSellosRegistrados.length === 0) {
+    return `<tr><td colspan="7" class="devolucion-hint">Sin sellos registrados. Use "+ Agregar más sellos registrados".</td></tr>`;
+  }
+  return devSellosRegistrados
+    .map((row) => {
+      const codigosUsados = sealStockRows
+        .filter((s) => s.actividad === "USADO" && (!row.tipoSello || s.tipoSello === row.tipoSello))
+        .map((s) => s.codigoSello);
+      const codigoDatalist = `<datalist id="devReg_${row.id}_codigos">${codigosUsados
+        .map((c) => `<option value="${escapeHtml(c)}"></option>`)
+        .join("")}</datalist>`;
+      const tipoSelectHtml = `<select data-dev-reg="${row.id}" data-field="tipoSello"><option value="">Tipo...</option>${sealTypes
+        .map(
+          (t) =>
+            `<option value="${escapeHtml(t)}" ${row.tipoSello === t ? "selected" : ""}>${escapeHtml(t)}</option>`
+        )
+        .join("")}</select>`;
+      return `
+        <tr>
+          <td>${tipoSelectHtml}</td>
+          <td>
+            <input type="text" data-dev-reg="${row.id}" data-field="codigoSello" list="devReg_${row.id}_codigos" value="${escapeHtml(row.codigoSello)}" placeholder="Código (stock USADO)" />
+            ${codigoDatalist}
+          </td>
+          <td>
+            <select data-dev-reg="${row.id}" data-field="selloDevuelto">
+              <option value="" ${row.selloDevuelto === "" ? "selected" : ""}>—</option>
+              <option value="SI" ${row.selloDevuelto === "SI" ? "selected" : ""}>SI</option>
+              <option value="NO" ${row.selloDevuelto === "NO" ? "selected" : ""}>NO</option>
+            </select>
+          </td>
+          <td>
+            <select data-dev-reg="${row.id}" data-field="estatusFisico" ${row.selloDevuelto === "NO" ? "disabled" : ""}>
+              <option value="" ${row.estatusFisico === "" ? "selected" : ""}>—</option>
+              <option value="OPERATIVO" ${row.estatusFisico === "OPERATIVO" ? "selected" : ""}>Operativo</option>
+              <option value="DAÑADO" ${row.estatusFisico === "DAÑADO" ? "selected" : ""}>Dañado</option>
+            </select>
+            ${row.selloDevuelto === "NO" ? '<span class="devolucion-hint">Missing</span>' : ""}
+          </td>
+          <td>
+            <label class="inline">
+              <input type="checkbox" data-dev-reg="${row.id}" data-field="clienteSeLoLlevo" ${row.clienteSeLoLlevo ? "checked" : ""} ${row.selloDevuelto !== "SI" || row.estatusFisico !== "OPERATIVO" ? "disabled" : ""} /> Sí
+            </label>
+          </td>
+          <td><input type="file" data-dev-reg-foto="${row.id}" accept="image/*" /></td>
+          <td><button type="button" class="btn small danger" data-dev-reg-del="${row.id}">Eliminar</button></td>
+        </tr>`;
+    })
+    .join("");
+}
+
+/** Filas HTML para la tabla "Sellos para nueva exportación" (reposición, solo LIBRE). */
+function htmlDevSellosNuevosRows(): string {
+  if (devSellosNuevos.length === 0) {
+    return `<tr><td colspan="4" class="devolucion-hint">Sin sellos nuevos. Use "+ Agregar sello".</td></tr>`;
+  }
+  return devSellosNuevos
+    .map((row) => {
+      const codigosNuevos = sealStockRows
+        .filter((s) => s.actividad === "LIBRE" && (!row.tipoSello || s.tipoSello === row.tipoSello))
+        .map((s) => s.codigoSello);
+      const dlNuevo = `<datalist id="devNuevo_${row.id}_n">${codigosNuevos
+        .map((c) => `<option value="${escapeHtml(c)}"></option>`)
+        .join("")}</datalist>`;
+      return `
+        <tr>
+          <td>
+            <select data-dev-nuevo="${row.id}" data-field="tipoSello">
+              <option value="">Tipo...</option>
+              ${sealTypes
+                .map(
+                  (t) =>
+                    `<option value="${escapeHtml(t)}" ${row.tipoSello === t ? "selected" : ""}>${escapeHtml(t)}</option>`
+                )
+                .join("")}
+            </select>
+          </td>
+          <td>
+            <input type="text" data-dev-nuevo="${row.id}" data-field="codigoNuevo" list="devNuevo_${row.id}_n" value="${escapeHtml(row.codigoNuevo)}" placeholder="Código nuevo (LIBRE)" />
+            ${dlNuevo}
+          </td>
+          <td><input type="file" data-dev-nuevo-foto="${row.id}" accept="image/*" /></td>
+          <td><button type="button" class="btn small danger" data-dev-nuevo-del="${row.id}">Eliminar</button></td>
+        </tr>`;
+    })
+    .join("");
+}
+
+function createRepIntSelloRegistradoRow(seed?: Partial<RepIntSelloRegistradoRow>): RepIntSelloRegistradoRow {
+  return {
+    id: crypto.randomUUID(),
+    tipoSello: seed?.tipoSello || "",
+    codigoSello: seed?.codigoSello || "",
+    caja: seed?.caja || "",
+    selloDanado: seed?.selloDanado ?? false,
+    fotoDataUrl: seed?.fotoDataUrl || ""
+  };
+}
+
+function createRepIntSelloNuevoRow(seed?: Partial<RepIntSelloNuevoRow>): RepIntSelloNuevoRow {
+  return {
+    id: crypto.randomUUID(),
+    tipoSello: seed?.tipoSello || "",
+    codigoSello: seed?.codigoSello || "",
+    caja: seed?.caja || "",
+    fotoDataUrl: seed?.fotoDataUrl || ""
+  };
+}
+
+function resetRepInternaFormState(): void {
+  repIntSellosRegistrados = [];
+  repIntSellosNuevos = [];
+  repIntTurnoSel = "";
+  repIntClienteManualSel = "";
+  repInternaSubtipoSel = "";
+}
+
+/** Carga los sellos registrados desde la cola de ingreso exportación a partir de un turno. */
+function loadRepIntSellosRegistradosFromTurno(turno: string): void {
+  const t = (turno || "").trim();
+  if (!t || t === "MANUAL") {
+    repIntSellosRegistrados = [];
+    return;
+  }
+  const ing = exportIngresoRows.find((r) => r.turno.trim() === t);
+  if (!ing) {
+    repIntSellosRegistrados = [];
+    return;
+  }
+  const usados = stockSellosUsadosPorIngresoExport(ing);
+  repIntSellosRegistrados = usados.map((s) =>
+    createRepIntSelloRegistradoRow({
+      tipoSello: s.tipoSello,
+      codigoSello: s.codigoSello,
+      caja: String(s.caja),
+      selloDanado: false
+    })
+  );
+}
+
+function htmlRepIntSellosRegistradosRows(): string {
+  if (repIntSellosRegistrados.length === 0) {
+    return `<tr><td colspan="5" class="devolucion-hint">Sin sellos registrados. Use "+ Agregar más sellos".</td></tr>`;
+  }
+  return repIntSellosRegistrados
+    .map((row) => {
+      const codigosUsados = sealStockRows
+        .filter((s) => s.actividad === "USADO" && (!row.tipoSello || s.tipoSello === row.tipoSello))
+        .map((s) => s.codigoSello);
+      const codigoDatalist = `<datalist id="repIntReg_${row.id}_codigos">${codigosUsados
+        .map((c) => `<option value="${escapeHtml(c)}"></option>`)
+        .join("")}</datalist>`;
+      return `
+        <tr>
+          <td>
+            <select data-rep-int-reg="${row.id}" data-field="tipoSello">
+              <option value="">Tipo...</option>
+              ${sealTypes
+                .map(
+                  (t) =>
+                    `<option value="${escapeHtml(t)}" ${row.tipoSello === t ? "selected" : ""}>${escapeHtml(t)}</option>`
+                )
+                .join("")}
+            </select>
+          </td>
+          <td>
+            <input type="text" data-rep-int-reg="${row.id}" data-field="codigoSello" list="repIntReg_${row.id}_codigos" value="${escapeHtml(row.codigoSello)}" placeholder="Código (stock USADO)" />
+            ${codigoDatalist}
+          </td>
+          <td>
+            <label class="inline">
+              <input type="checkbox" data-rep-int-reg="${row.id}" data-field="selloDanado" ${row.selloDanado ? "checked" : ""} /> Sí
+            </label>
+          </td>
+          <td><input type="file" data-rep-int-reg-foto="${row.id}" accept="image/*" /></td>
+          <td><button type="button" class="btn small danger" data-rep-int-reg-del="${row.id}">Eliminar</button></td>
+        </tr>`;
+    })
+    .join("");
+}
+
+function htmlRepIntSellosNuevosRows(): string {
+  if (repIntSellosNuevos.length === 0) {
+    return `<tr><td colspan="4" class="devolucion-hint">Sin sellos nuevos. Use "+ Agregar más sellos".</td></tr>`;
+  }
+  return repIntSellosNuevos
+    .map((row) => {
+      const codigosLibresManual = sealStockRows
+        .filter(
+          (s) =>
+            s.actividad === "LIBRE" &&
+            (!s.sourceCodigoLote || s.sourceCodigoLote === "") &&
+            (!row.tipoSello || s.tipoSello === row.tipoSello)
+        )
+        .map((s) => s.codigoSello);
+      const codigoDatalist = `<datalist id="repIntNuevo_${row.id}_codigos">${codigosLibresManual
+        .map((c) => `<option value="${escapeHtml(c)}"></option>`)
+        .join("")}</datalist>`;
+      return `
+        <tr>
+          <td>
+            <select data-rep-int-nuevo="${row.id}" data-field="tipoSello">
+              <option value="">Tipo...</option>
+              ${sealTypes
+                .map(
+                  (t) =>
+                    `<option value="${escapeHtml(t)}" ${row.tipoSello === t ? "selected" : ""}>${escapeHtml(t)}</option>`
+                )
+                .join("")}
+            </select>
+          </td>
+          <td>
+            <input type="text" data-rep-int-nuevo="${row.id}" data-field="codigoSello" list="repIntNuevo_${row.id}_codigos" value="${escapeHtml(row.codigoSello)}" placeholder="Código (LIBRE manual)" />
+            ${codigoDatalist}
+          </td>
+          <td><input type="file" data-rep-int-nuevo-foto="${row.id}" accept="image/*" /></td>
+          <td><button type="button" class="btn small danger" data-rep-int-nuevo-del="${row.id}">Eliminar</button></td>
+        </tr>`;
+    })
+    .join("");
+}
+
+/** Delegación de eventos para las tablas del asistente de devolución / rechazo. */
+function bindDevolucionTableEvents(): void {
+  const dlg = document.querySelector<HTMLDialogElement>("#devolucionRechazoDialog");
+  if (!dlg) return;
+
+  dlg.addEventListener("change", (e) => {
+    const t = e.target as HTMLElement;
+
+    if (t.id === "devContenedor") {
+      const cont = (t as HTMLInputElement).value.trim();
+      loadDevSellosRegistradosFromContenedor(cont);
+      const nv = cont ? navieroUltimoPorContenedor(cont) : undefined;
+      const setV = (id: string, v: string) => {
+        const el = document.querySelector<HTMLInputElement>(id);
+        if (el) el.value = v;
+      };
+      setV("#devNaviera", nv?.naviera || "");
+      setV("#devCliente", nv?.cliente || "");
+      setV("#devBooking", nv?.booking || "");
+      render();
+      return;
+    }
+    if (t.id === "devDevNoAplicaRepo" && t instanceof HTMLInputElement) {
+      devDevNoAplicaRepo = t.checked;
+      if (devDevNoAplicaRepo) devSellosNuevos = [];
+      render();
+      return;
+    }
+    if (t.id === "devRechazoNoAplicaRepo" && t instanceof HTMLInputElement) {
+      devRechazoNoAplicaRepo = t.checked;
+      if (devRechazoNoAplicaRepo) devSellosNuevos = [];
+      render();
+      return;
+    }
+    if (t.id === "devDevTurnoRepos") {
+      const turno = (t as HTMLSelectElement).value.trim();
+      if (turno) loadDevSellosNuevosFromIngreso({ turno });
+      else devSellosNuevos = [];
+      render();
+      return;
+    }
+    if (t.id === "devRechazoBookingRepos") {
+      const booking = (t as HTMLSelectElement).value.trim();
+      if (booking) loadDevSellosNuevosFromIngreso({ booking });
+      else devSellosNuevos = [];
+      render();
+      return;
+    }
+
+    if (t.hasAttribute("data-dev-reg") && t.hasAttribute("data-field")) {
+      const id = t.getAttribute("data-dev-reg") || "";
+      const field = t.getAttribute("data-field") || "";
+      const row = devSellosRegistrados.find((r) => r.id === id);
+      if (!row) return;
+      if (field === "clienteSeLoLlevo" && t instanceof HTMLInputElement) {
+        row.clienteSeLoLlevo = t.checked;
+        render();
+        return;
+      }
+      const val = t instanceof HTMLSelectElement ? t.value : t instanceof HTMLInputElement ? t.value : "";
+      if (field === "tipoSello") {
+        row.tipoSello = val;
+        row.codigoSello = "";
+        row.caja = "";
+        render();
+      } else if (field === "codigoSello") {
+        row.codigoSello = val.trim();
+        const stock = sealStockRows.find((s) => s.codigoSello === row.codigoSello && s.actividad === "USADO");
+        if (stock) {
+          row.tipoSello = stock.tipoSello;
+          row.caja = String(stock.caja);
+        }
+        render();
+      } else if (field === "selloDevuelto") {
+        row.selloDevuelto = val as "SI" | "NO" | "";
+        if (row.selloDevuelto === "NO") {
+          row.estatusFisico = "";
+          row.clienteSeLoLlevo = false;
+        }
+        render();
+      } else if (field === "estatusFisico") {
+        row.estatusFisico = val as "OPERATIVO" | "DAÑADO" | "";
+        if (row.estatusFisico !== "OPERATIVO") row.clienteSeLoLlevo = false;
+        render();
+      }
+      return;
+    }
+
+    if (t.hasAttribute("data-dev-nuevo") && t.hasAttribute("data-field")) {
+      const id = t.getAttribute("data-dev-nuevo") || "";
+      const field = t.getAttribute("data-field") || "";
+      const row = devSellosNuevos.find((r) => r.id === id);
+      if (!row) return;
+      const val = t instanceof HTMLSelectElement ? t.value : t instanceof HTMLInputElement ? t.value : "";
+      if (field === "tipoSello") {
+        row.tipoSello = val;
+        row.codigoNuevo = "";
+        render();
+      } else if (field === "codigoNuevo") {
+        row.codigoNuevo = val.trim();
+      }
+      return;
+    }
+
+    if (t instanceof HTMLInputElement && t.type === "file" && t.hasAttribute("data-dev-reg-foto")) {
+      const id = t.getAttribute("data-dev-reg-foto") || "";
+      const file = t.files?.[0];
+      if (!file) return;
+      void readFileAsDataUrl(file).then((url) => {
+        const row = devSellosRegistrados.find((r) => r.id === id);
+        if (row) row.fotoDataUrl = url;
+      });
+      return;
+    }
+    if (t instanceof HTMLInputElement && t.type === "file" && t.hasAttribute("data-dev-nuevo-foto")) {
+      const id = t.getAttribute("data-dev-nuevo-foto") || "";
+      const file = t.files?.[0];
+      if (!file) return;
+      void readFileAsDataUrl(file).then((url) => {
+        const row = devSellosNuevos.find((r) => r.id === id);
+        if (row) row.fotoDataUrl = url;
+      });
+      return;
+    }
+  });
+
+  dlg.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest("button");
+    if (!btn) return;
+    if (btn.id === "devAddSelloRegistrado") {
+      devSellosRegistrados.push(createDevSelloRegistradoRow());
+      render();
+      return;
+    }
+    if (btn.id === "devAddSelloNuevo" || btn.id === "devAddSelloNuevoRechazo") {
+      devSellosNuevos.push(createDevSelloNuevoRow());
+      render();
+      return;
+    }
+    const delReg = (e.target as HTMLElement).closest("button[data-dev-reg-del]");
+    if (delReg) {
+      const id = delReg.getAttribute("data-dev-reg-del") || "";
+      devSellosRegistrados = devSellosRegistrados.filter((r) => r.id !== id);
+      render();
+      return;
+    }
+    const delNuevo = (e.target as HTMLElement).closest("button[data-dev-nuevo-del]");
+    if (delNuevo) {
+      const id = delNuevo.getAttribute("data-dev-nuevo-del") || "";
+      devSellosNuevos = devSellosNuevos.filter((r) => r.id !== id);
+      render();
+      return;
+    }
+  });
+}
+
+function readDevolucionFormInputs(): {
+  tipoMov: DevolucionTipoMov | "";
+  contenedor: string;
+  naviera: string;
+  usuario: string;
+  motivo: string;
+  observaciones: string;
+} {
+  const tipoMov = (document.querySelector<HTMLInputElement>("#devTipoMovHidden")?.value || "") as
+    | DevolucionTipoMov
+    | "";
+  const contenedor = (document.querySelector<HTMLInputElement>("#devContenedor")?.value || "").trim();
+  const naviera = (document.querySelector<HTMLInputElement>("#devNaviera")?.value || "").trim();
+  const usuario =
+    tipoMov === "RECHAZO"
+      ? (document.querySelector<HTMLSelectElement>("#devUsuarioRechazo")?.value || "").trim()
+      : (document.querySelector<HTMLSelectElement>("#devUsuarioDevolucion")?.value || "").trim();
+  const motivo =
+    tipoMov === "RECHAZO"
+      ? (document.querySelector<HTMLSelectElement>("#devMotivoRechazo")?.value || "").trim()
+      : (document.querySelector<HTMLSelectElement>("#devMotivoDevolucion")?.value || "").trim();
+  const observaciones =
+    tipoMov === "RECHAZO"
+      ? (document.querySelector<HTMLTextAreaElement>("#devObservacionesRechazo")?.value || "").trim()
+      : (document.querySelector<HTMLTextAreaElement>("#devObservacionesDevolucion")?.value || "").trim();
+  return { tipoMov, contenedor, naviera, usuario, motivo, observaciones };
+}
+
+/** Valida el formulario antes de abrir el diálogo de confirmación de impacto. */
+function validateDevolucionBeforeSave(): boolean {
+  const { tipoMov, usuario, motivo } = readDevolucionFormInputs();
+  if (tipoMov !== "RECHAZO" && tipoMov !== "DEVOLUCION") {
+    alert("Seleccione el tipo de movimiento.");
+    return false;
+  }
+  if (devSellosRegistrados.length === 0) {
+    alert("Agregue al menos un sello a la tabla de Sellos registrados.");
+    return false;
+  }
+  if (!usuario) {
+    alert("Seleccione el usuario que registra.");
+    return false;
+  }
+  if (!motivo) {
+    alert("Seleccione el motivo.");
+    return false;
+  }
+  for (const reg of devSellosRegistrados) {
+    if (!reg.codigoSello.trim()) {
+      alert("Todos los sellos registrados deben tener código.");
+      return false;
+    }
+    if (reg.selloDevuelto === "") {
+      alert("Indique si cada sello fue devuelto (SI/NO).");
+      return false;
+    }
+    if (reg.selloDevuelto === "SI" && reg.estatusFisico === "") {
+      alert("Indique el estatus físico (Operativo/Dañado) de los sellos devueltos.");
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Aplica la operación de devolución / rechazo al inventario y registra el reporte. */
+function performDevolucionSave(): void {
+  const { tipoMov, contenedor, naviera, usuario, motivo, observaciones } = readDevolucionFormInputs();
+  if (tipoMov !== "RECHAZO" && tipoMov !== "DEVOLUCION") return;
+  const today = new Date().toISOString().slice(0, 10);
+  const nvMatch = contenedor ? navieroUltimoPorContenedor(contenedor) : undefined;
+
+  const seenIds = new Set<string>();
+  for (const reg of devSellosRegistrados) {
+    const stock = sealStockRows.find((s) => s.codigoSello === reg.codigoSello.trim());
+    if (!stock) {
+      alert(`Sello no encontrado en stock: ${reg.codigoSello}`);
+      return;
+    }
+    if (seenIds.has(stock.id)) {
+      alert(`Sello duplicado: ${stock.codigoSello}`);
+      return;
+    }
+    seenIds.add(stock.id);
+
+    const cli = (nvMatch?.cliente || "").trim() || "el cliente";
+    appendStockComment(stock, `${tipoMov} ${motivo}.`);
+    if (observaciones) appendStockComment(stock, observaciones);
+
+    if (reg.selloDevuelto === "NO") {
+      stock.actividad = "ROTO";
+      stock.danado = "SI";
+      stock.inhabilitado = true;
+      stock.estatus = "INHABILITADO";
+      stock.observacionInhabilitacion = `${tipoMov} (no devuelto): ${motivo}`;
+      stock.usuarioInhabilitacion = usuario;
+      appendStockComment(stock, "Sello no devuelto — Missing");
+    } else if (reg.estatusFisico === "DAÑADO") {
+      stock.actividad = "ROTO";
+      stock.danado = "SI";
+      stock.inhabilitado = true;
+      stock.estatus = "INHABILITADO";
+      stock.observacionInhabilitacion = `${tipoMov} (sello dañado): ${motivo}`;
+      stock.usuarioInhabilitacion = usuario;
+      appendStockComment(stock, `Sello dañado por ${cli}`);
+    } else if (reg.clienteSeLoLlevo) {
+      stock.actividad = "USADO";
+      stock.usadoOrigen = "EXP";
+      stock.estatus = "EXPORTACION";
+      appendStockComment(stock, `Cliente ${cli} se lo llevó — sello usado en exportación`);
+    } else {
+      stock.actividad = "LIBRE";
+      stock.danado = "NO";
+      stock.inhabilitado = false;
+      stock.estatus = "HABILITADO";
+      stock.observacionInhabilitacion = "";
+      stock.usuarioInhabilitacion = "";
+      stock.contenedor = "";
+      stock.booking = "";
+      stock.fechaDespachoContenedor = "";
+      stock.usadoOrigen = "";
+      appendStockComment(stock, "Devolución operativo → LIBRE");
+    }
+  }
+
+  for (const nuevo of devSellosNuevos) {
+    const newCode = nuevo.codigoNuevo.trim();
+    if (!newCode) continue;
+    const newStock = sealStockRows.find((s) => s.codigoSello === newCode && s.actividad === "LIBRE");
+    if (!newStock) {
+      alert(`Sello LIBRE no encontrado para reposición: ${newCode}`);
+      return;
+    }
+    newStock.actividad = "USADO";
+    newStock.usadoOrigen = "EXP";
+    newStock.estatus = "EXPORTACION";
+    newStock.booking = nvMatch?.booking || newStock.booking;
+    newStock.contenedor = contenedor || newStock.contenedor;
+    newStock.fechaDespachoContenedor = today;
+    appendStockComment(newStock, `Reposición: reemplaza a ${nuevo.codigoAntiguo || "-"}`);
+  }
+
+  const devCodes = devSellosRegistrados.map((r) => r.codigoSello.trim()).filter(Boolean).join(", ") || "-";
+  const newCodes = devSellosNuevos.map((r) => r.codigoNuevo.trim()).filter(Boolean).join(", ") || "-";
+  const algunDanado = devSellosRegistrados.some((r) => r.selloDevuelto === "NO" || r.estatusFisico === "DAÑADO");
+  const algunNoDevuelto = devSellosRegistrados.some((r) => r.selloDevuelto === "NO");
+  const todosDevueltos = devSellosRegistrados.every((r) => r.selloDevuelto === "SI");
+  const tipoSelloRep = devSellosRegistrados[0]?.tipoSello || "";
+
+  const sellosPorTipoDev: Record<string, string> = {};
+  for (const reg of devSellosRegistrados) {
+    const t = (reg.tipoSello || "").trim().toUpperCase();
+    const c = (reg.codigoSello || "").trim();
+    if (t && c && !sellosPorTipoDev[t]) sellosPorTipoDev[t] = c;
+  }
+  for (const nuevo of devSellosNuevos) {
+    const t = (nuevo.tipoSello || "").trim().toUpperCase();
+    const c = (nuevo.codigoNuevo || "").trim();
+    if (t && c && !sellosPorTipoDev[t]) sellosPorTipoDev[t] = c;
+  }
+
+  const rolReporteDanadoInput =
+    tipoMov === "RECHAZO"
+      ? (document.querySelector<HTMLSelectElement>("#devRolReporteDanadoRech")?.value || "").trim()
+      : (document.querySelector<HTMLSelectElement>("#devRolReporteDanadoDev")?.value || "").trim();
+  const nombreReporteDanadoInput =
+    tipoMov === "RECHAZO"
+      ? (document.querySelector<HTMLInputElement>("#devNombreReporteDanadoRech")?.value || "").trim()
+      : (document.querySelector<HTMLInputElement>("#devNombreReporteDanadoDev")?.value || "").trim();
+
+  devolucionReportRows.push({
+    id: crypto.randomUUID(),
+    fechaRegistro: today,
+    tipoMovimiento: tipoMov,
+    escenario: "OTRO",
+    contenedor: contenedor || nvMatch?.contenedor || "",
+    naviera: naviera || nvMatch?.naviera || "",
+    deposito: nvMatch?.patio ?? "",
+    booking: nvMatch?.booking ?? "",
+    turno: nvMatch?.turno ?? "",
+    tipoContenedor: nvMatch?.tipoContenedor ?? "",
+    fechaIngreso: nvMatch?.fechaIngreso ?? today,
+    fechaSalida: nvMatch?.fechaSalida ?? "",
+    fechaInspeccion: today,
+    tipoSello: tipoSelloRep,
+    selloDevuelto: devCodes,
+    selloNuevo: newCodes,
+    cajaSelloDevuelto: "",
+    cajaSelloNuevo: "",
+    usuarioIngreso: usuario,
+    motivo,
+    inspector: tipoMov === "RECHAZO" ? "Rechazo" : "-",
+    comentario: observaciones,
+    regresaSelloFisico: todosDevueltos,
+    estatusSelloFisico: algunDanado ? "DAÑADO" : todosDevueltos ? "OPERATIVO" : "",
+    estadoSinEntregaFisica: algunNoDevuelto ? "MISSING" : "",
+    reposicion: devSellosNuevos.length > 0,
+    selloDanado: algunDanado,
+    evidenciaDevuelto: "",
+    evidenciaEnviado: "",
+    regresaSelloTxt: todosDevueltos ? "SI" : algunNoDevuelto ? "NO" : "PARCIAL",
+    missingTxt: algunNoDevuelto ? "SI" : "NO APLICA",
+    sellosPorTipo: sellosPorTipoDev,
+    rolReporteDanado: (rolReporteDanadoInput as DevolucionRechazoReportRow["rolReporteDanado"]) || "",
+    nombreReporteDanado: nombreReporteDanadoInput
+  });
+
+  filteredSealRows = [...sealStockRows];
+  isDevolucionDialogOpen = false;
+  devolucionTipoMov = "";
+  devolucionNuevoRandomRegens = 0;
+  resetDevSellosRegistradosNuevos();
+  document.querySelector<HTMLDialogElement>("#devolucionRechazoDialog")?.close();
+  document.querySelector<HTMLDialogElement>("#devolucionImpactConfirmDialog")?.close();
+  alert(tipoMov === "RECHAZO" ? "RECHAZO_REGISTRADO" : "DEVOLUCION_RECHAZO_REGISTRADO");
+  render();
+}
+
+/** Cierra el diálogo de Rep. Interna y limpia su estado. */
+function closeRepInternaDialog(): void {
+  isRepInternaDialogOpen = false;
+  resetRepInternaFormState();
+  document.querySelector<HTMLDialogElement>("#repInternaDialog")?.close();
+}
+
+/** Delegación de eventos para el diálogo de Rep. Interna. */
+function bindRepInternaDialogEvents(): void {
+  const dlg = document.querySelector<HTMLDialogElement>("#repInternaDialog");
+  if (!dlg) return;
+
+  dlg.addEventListener("change", (e) => {
+    const t = e.target as HTMLElement;
+    if (t.id === "repIntTurnoSel") {
+      repIntTurnoSel = (t as HTMLInputElement).value.trim();
+      if (repIntTurnoSel && repIntTurnoSel !== "MANUAL") {
+        loadRepIntSellosRegistradosFromTurno(repIntTurnoSel);
+      } else {
+        repIntSellosRegistrados = [];
+      }
+      render();
+      return;
+    }
+    if (t.id === "repIntClienteManualSel") {
+      repIntClienteManualSel = (t as HTMLSelectElement).value.trim();
+      return;
+    }
+    if (t.hasAttribute("data-rep-int-reg") && t.hasAttribute("data-field")) {
+      const id = t.getAttribute("data-rep-int-reg") || "";
+      const field = t.getAttribute("data-field") || "";
+      const row = repIntSellosRegistrados.find((r) => r.id === id);
+      if (!row) return;
+      if (field === "selloDanado" && t instanceof HTMLInputElement) {
+        row.selloDanado = t.checked;
+        return;
+      }
+      const val = t instanceof HTMLSelectElement ? t.value : t instanceof HTMLInputElement ? t.value : "";
+      if (field === "tipoSello") {
+        row.tipoSello = val;
+        row.codigoSello = "";
+        row.caja = "";
+        render();
+      } else if (field === "codigoSello") {
+        row.codigoSello = val.trim();
+        const stock = sealStockRows.find((s) => s.codigoSello === row.codigoSello && s.actividad === "USADO");
+        if (stock) {
+          row.tipoSello = stock.tipoSello;
+          row.caja = String(stock.caja);
+        }
+        render();
+      }
+      return;
+    }
+    if (t.hasAttribute("data-rep-int-nuevo") && t.hasAttribute("data-field")) {
+      const id = t.getAttribute("data-rep-int-nuevo") || "";
+      const field = t.getAttribute("data-field") || "";
+      const row = repIntSellosNuevos.find((r) => r.id === id);
+      if (!row) return;
+      const val = t instanceof HTMLSelectElement ? t.value : t instanceof HTMLInputElement ? t.value : "";
+      if (field === "tipoSello") {
+        row.tipoSello = val;
+        row.codigoSello = "";
+        render();
+      } else if (field === "codigoSello") {
+        row.codigoSello = val.trim();
+      }
+      return;
+    }
+    if (t instanceof HTMLInputElement && t.type === "file" && t.hasAttribute("data-rep-int-reg-foto")) {
+      const id = t.getAttribute("data-rep-int-reg-foto") || "";
+      const file = t.files?.[0];
+      if (!file) return;
+      void readFileAsDataUrl(file).then((url) => {
+        const row = repIntSellosRegistrados.find((r) => r.id === id);
+        if (row) row.fotoDataUrl = url;
+      });
+      return;
+    }
+    if (t instanceof HTMLInputElement && t.type === "file" && t.hasAttribute("data-rep-int-nuevo-foto")) {
+      const id = t.getAttribute("data-rep-int-nuevo-foto") || "";
+      const file = t.files?.[0];
+      if (!file) return;
+      void readFileAsDataUrl(file).then((url) => {
+        const row = repIntSellosNuevos.find((r) => r.id === id);
+        if (row) row.fotoDataUrl = url;
+      });
+      return;
+    }
+  });
+
+  dlg.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest("button");
+    if (!btn) return;
+    if (btn.id === "repIntPickInterno") {
+      repInternaSubtipoSel = "INTERNO";
+      render();
+      return;
+    }
+    if (btn.id === "repIntPickAsistencia") {
+      repInternaSubtipoSel = "ASISTENCIA";
+      render();
+      return;
+    }
+    if (btn.id === "repIntAddSelloRegistrado") {
+      repIntSellosRegistrados.push(createRepIntSelloRegistradoRow());
+      render();
+      return;
+    }
+    if (btn.id === "repIntAddSelloNuevo") {
+      repIntSellosNuevos.push(createRepIntSelloNuevoRow());
+      render();
+      return;
+    }
+    const delReg = (e.target as HTMLElement).closest("button[data-rep-int-reg-del]");
+    if (delReg) {
+      const id = delReg.getAttribute("data-rep-int-reg-del") || "";
+      repIntSellosRegistrados = repIntSellosRegistrados.filter((r) => r.id !== id);
+      render();
+      return;
+    }
+    const delNuevo = (e.target as HTMLElement).closest("button[data-rep-int-nuevo-del]");
+    if (delNuevo) {
+      const id = delNuevo.getAttribute("data-rep-int-nuevo-del") || "";
+      repIntSellosNuevos = repIntSellosNuevos.filter((r) => r.id !== id);
+      render();
+      return;
+    }
+  });
+}
+
+/** Aplica la operación de Rep. Interna al inventario y registra el reporte. */
+function performRepInternaSave(): void {
+  if (!repInternaSubtipoSel) {
+    alert("Seleccione el sub-tipo (Interno / Asistencia).");
+    return;
+  }
+  const obs = (document.querySelector<HTMLTextAreaElement>("#repIntObs")?.value ?? "").trim();
+  const usuario = (document.querySelector<HTMLSelectElement>("#repIntUsuario")?.value ?? "").trim();
+  const turnoSel = repIntTurnoSel.trim();
+  if (!turnoSel) {
+    alert("Indique el turno o seleccione MANUAL.");
+    return;
+  }
+  if (turnoSel === "MANUAL" && !repIntClienteManualSel.trim()) {
+    alert("Seleccione el cliente manualmente.");
+    return;
+  }
+  if (!usuario) {
+    alert("Seleccione usuario que registra.");
+    return;
+  }
+  const ing = turnoSel === "MANUAL" ? undefined : exportIngresoRows.find((x) => x.turno === turnoSel);
+  if (turnoSel !== "MANUAL" && !ing) {
+    alert("Turno no encontrado en la cola de ingreso de exportación.");
+    return;
+  }
+  const cliente = turnoSel === "MANUAL" ? repIntClienteManualSel.trim() : ing?.cliente || "";
+  const naviera = ing?.naviera || "";
+  const booking = ing?.booking || "";
+  const cont = ing ? ingresoContenedorSimulado(ing) : "";
+  const today = new Date().toISOString().slice(0, 10);
+
+  for (const reg of repIntSellosRegistrados) {
+    if (!reg.codigoSello.trim()) {
+      alert("Todos los sellos registrados deben tener código.");
+      return;
+    }
+  }
+  for (const nuevo of repIntSellosNuevos) {
+    if (!nuevo.codigoSello.trim()) continue;
+    const s = sealStockRows.find(
+      (ss) =>
+        ss.codigoSello === nuevo.codigoSello.trim() &&
+        ss.actividad === "LIBRE" &&
+        (!ss.sourceCodigoLote || ss.sourceCodigoLote === "")
+    );
+    if (!s) {
+      alert(`Sello LIBRE manual no encontrado: ${nuevo.codigoSello}`);
+      return;
+    }
+  }
+
+  for (const reg of repIntSellosRegistrados) {
+    const code = reg.codigoSello.trim();
+    const s = sealStockRows.find((ss) => ss.codigoSello === code && ss.actividad === "USADO");
+    if (!s) {
+      alert(`Sello USADO no encontrado: ${code}`);
+      return;
+    }
+    if (cliente) s.clienteFinal = cliente;
+    if (reg.selloDanado) {
+      s.actividad = "ROTO";
+      s.danado = "SI";
+      s.inhabilitado = true;
+      s.estatus = "INHABILITADO";
+      s.observacionInhabilitacion = "Rep. interna — sello dañado";
+      s.usuarioInhabilitacion = usuario;
+      appendStockComment(s, "Dañado internamente en patio");
+      if (obs) appendStockComment(s, obs);
+    }
+  }
+
+  for (const nuevo of repIntSellosNuevos) {
+    const code = nuevo.codigoSello.trim();
+    if (!code) continue;
+    const s = sealStockRows.find(
+      (ss) =>
+        ss.codigoSello === code &&
+        ss.actividad === "LIBRE" &&
+        (!ss.sourceCodigoLote || ss.sourceCodigoLote === "")
+    );
+    if (!s) continue;
+    s.actividad = "USADO";
+    s.usadoOrigen = "EXP";
+    s.estatus = "EXPORTACION";
+    s.booking = booking;
+    s.contenedor = cont;
+    s.fechaDespachoContenedor = today;
+    if (cliente) s.clienteFinal = cliente;
+    appendStockComment(s, `Rep. interna — sello nuevo asignado${cont ? ` a contenedor ${cont}` : ""}.`);
+    if (obs) appendStockComment(s, obs);
+  }
+
+  const danList = repIntSellosRegistrados.filter((r) => r.selloDanado).map((r) => r.codigoSello).filter(Boolean);
+  const nueList = repIntSellosNuevos.map((n) => n.codigoSello).filter(Boolean);
+
+  const sellosPorTipoRep: Record<string, string> = {};
+  for (const reg of repIntSellosRegistrados) {
+    const t = (reg.tipoSello || "").trim().toUpperCase();
+    const c = (reg.codigoSello || "").trim();
+    if (t && c && !sellosPorTipoRep[t]) sellosPorTipoRep[t] = c;
+  }
+  for (const nuevo of repIntSellosNuevos) {
+    const t = (nuevo.tipoSello || "").trim().toUpperCase();
+    const c = (nuevo.codigoSello || "").trim();
+    if (t && c && !sellosPorTipoRep[t]) sellosPorTipoRep[t] = c;
+  }
+
+  devolucionReportRows.push({
+    id: crypto.randomUUID(),
+    fechaRegistro: today,
+    tipoMovimiento: "REP_INTERNA",
+    escenario: "OTRO",
+    contenedor: cont,
+    naviera,
+    deposito: ing?.patio || "",
+    booking,
+    turno: turnoSel,
+    tipoContenedor: "",
+    fechaIngreso: today,
+    fechaSalida: "",
+    fechaInspeccion: today,
+    tipoSello: repIntSellosRegistrados[0]?.tipoSello || "",
+    selloDevuelto: danList.join(", ") || "-",
+    selloNuevo: nueList.join(", ") || "-",
+    cajaSelloDevuelto: "",
+    cajaSelloNuevo: "",
+    usuarioIngreso: usuario,
+    motivo:
+      turnoSel === "MANUAL"
+        ? `Rep. interna (${repInternaSubtipoSel === "ASISTENCIA" ? "Asistencia" : "Interno"}) — manual`
+        : `Rep. interna (${repInternaSubtipoSel === "ASISTENCIA" ? "Asistencia" : "Interno"})`,
+    inspector: "-",
+    comentario: obs,
+    regresaSelloFisico: true,
+    estatusSelloFisico: "OPERATIVO",
+    estadoSinEntregaFisica: "",
+    reposicion: nueList.length > 0,
+    selloDanado: danList.length > 0,
+    evidenciaDevuelto: "",
+    evidenciaEnviado: "",
+    regresaSelloTxt: "SI",
+    missingTxt: "NO APLICA",
+    repInternaEstado: turnoSel === "MANUAL" ? "MANUAL" : "AUTO",
+    sellosPorTipo: sellosPorTipoRep,
+    repInternaSubtipo: repInternaSubtipoSel
+  });
+
+  filteredSealRows = [...sealStockRows];
+  closeRepInternaDialog();
+  alert("REP_INTERNA_REGISTRADA");
+  render();
+}
+
+/** Edición de sellos desde Ingreso / Salida de exportación. */
+type ExportEditSellosSource = "ingreso" | "salida";
+type ExportEditSellosSubtipo = "INTERNO" | "ASISTENCIA";
+let exportEditSellosContext: { source: ExportEditSellosSource; rowId: string } | null = null;
+let isExportEditSellosPanelOpen = false;
+let exportEditSellosSubtipo: ExportEditSellosSubtipo | "" = "";
+
+function closeExportEditSellosPanel(): void {
+  isExportEditSellosPanelOpen = false;
+  exportEditSellosContext = null;
+  exportEditSellosSubtipo = "";
+}
+
+function stockSellosUsadosPorBookingContenedor(booking: string, contenedor: string): SealStockRow[] {
+  const b = booking.trim();
+  const c = contenedor.trim();
+  return sealStockRows
+    .filter(
+      (s) =>
+        s.actividad === "USADO" &&
+        ((c && s.contenedor === c) || (b && s.booking === b))
+    )
+    .sort((a, b2) => a.codigoSello.localeCompare(b2.codigoSello));
+}
+
+/** Interno ≈ exportación; Asistencia ≈ comentarios/DP o tipo kit seguridad (demo). */
+function sealMatchesExportEditSubtipo(s: SealStockRow, subtipo: ExportEditSellosSubtipo): boolean {
+  const comments = (s.comentarios || "").toUpperCase();
+  const isAsist =
+    comments.includes("ASISTENCIA") ||
+    comments.includes(" DP ") ||
+    comments.startsWith("DP") ||
+    normalizeSealTipo(s.tipoSello) === "KIT DE SEGURIDAD";
+  return subtipo === "ASISTENCIA" ? isAsist : !isAsist;
+}
+
+function openExportEditSellosPanel(
+  subtipo: ExportEditSellosSubtipo,
+  source: ExportEditSellosSource,
+  rowId: string
+): void {
+  if (currentScreen !== "exportacionIngreso" && currentScreen !== "exportacionSalida") return;
+  if (source === "ingreso") {
+    const ing = exportIngresoRows.find((r) => r.id === rowId);
+    if (!ing) {
+      alert("Registro de ingreso no encontrado.");
+      return;
+    }
+  } else {
+    const sal = exportSalidaRows.find((r) => r.id === rowId);
+    if (!sal) {
+      alert("Registro de salida no encontrado.");
+      return;
+    }
+  }
+  exportEditSellosContext = { source, rowId };
+  exportEditSellosSubtipo = subtipo;
+  isExportEditSellosPanelOpen = true;
+  render();
+}
+
+function buildExportEditInscreenPanel(expectedSource: ExportEditSellosSource): string {
+  if (
+    !isExportEditSellosPanelOpen ||
+    !exportEditSellosContext ||
+    exportEditSellosContext.source !== expectedSource ||
+    !exportEditSellosSubtipo
+  ) {
+    return "";
+  }
+  const title =
+    exportEditSellosSubtipo === "ASISTENCIA" ? "Editar Sello Asistencia" : "Editar Sellos Interno";
+  const subLabel = exportEditSellosSubtipo === "ASISTENCIA" ? "Asistencia" : "Interno";
+  let metaLine = "";
+  let sellos: SealStockRow[] = [];
+  if (expectedSource === "ingreso") {
+    const ing = exportIngresoRows.find((r) => r.id === exportEditSellosContext!.rowId);
+    if (ing) {
+      metaLine = `Turno ${ing.turno} · ${ing.cliente} · Booking ${ing.booking} · ${ing.naviera}`;
+      sellos = stockSellosUsadosPorBookingContenedor(ing.booking, ing.contenedor).filter((s) =>
+        sealMatchesExportEditSubtipo(s, exportEditSellosSubtipo as ExportEditSellosSubtipo)
+      );
+    }
+  } else {
+    const sal = exportSalidaRows.find((r) => r.id === exportEditSellosContext!.rowId);
+    if (sal) {
+      metaLine = `Contenedor ${sal.contenedor} · Booking ${sal.booking} · ${sal.naviera}`;
+      sellos = stockSellosUsadosPorBookingContenedor(sal.booking, sal.contenedor).filter((s) =>
+        sealMatchesExportEditSubtipo(s, exportEditSellosSubtipo as ExportEditSellosSubtipo)
+      );
+    }
+  }
+  const rowsHtml =
+    sellos
+      .map(
+        (s) => `<tr>
+        <td>${escapeHtml(s.tipoSello)}</td>
+        <td>${escapeHtml(s.codigoSello)}</td>
+        <td>${escapeHtml(String(s.caja))}</td>
+        <td>${escapeHtml(s.actividad)}</td>
+        <td>${escapeHtml(s.danado)}</td>
+      </tr>`
+      )
+      .join("") || `<tr><td colspan="5">Sin sellos ${subLabel.toLowerCase()} asociados a este registro.</td></tr>`;
+
+  const usuarioOpts = usuarioRegistroOpciones.map((u) => `<option value="${u}">${u}</option>`).join("");
+
+  return `
+    <div class="export-edit-inscreen-backdrop" data-export-edit-backdrop="1">
+      <div class="export-edit-inscreen-panel" role="dialog" aria-modal="true" aria-labelledby="exportEditPanelTitle">
+        <h2 id="exportEditPanelTitle">${title}</h2>
+        <p class="devolucion-hint">Edición de sellos — ${subLabel}.</p>
+        ${metaLine ? `<p class="export-edit-meta">${escapeHtml(metaLine)}</p>` : ""}
+        <section class="card" style="margin-top:10px;padding:10px">
+          <h4 style="margin:0 0 8px;font-size:14px">Sellos registrados (${subLabel})</h4>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Tipo</th><th>Código</th><th>Caja</th><th>Actividad</th><th>Dañado</th></tr></thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+        </section>
+        <section class="card" style="margin-top:10px;padding:10px">
+          <label class="devolucion-field-full">Observaciones
+            <textarea id="exportEditObs" rows="2" placeholder="Observaciones"></textarea>
+          </label>
+          <label>Usuario que registra
+            <select id="exportEditUsuario">
+              <option value="">Seleccione...</option>
+              ${usuarioOpts}
+            </select>
+          </label>
+        </section>
+        <div class="modal-actions">
+          <button type="button" class="btn secondary" id="cancelExportEditSellos">Cancelar</button>
+          <button type="button" class="btn" id="confirmExportEditSellos">Guardar cambios</button>
+        </div>
+      </div>
+    </div>`;
+}
+
 let manualExportSealRows: ExportSealFormRow[] = [];
 interface ManualExportServiceRow {
   id: string;
@@ -1419,6 +2737,33 @@ function normalizeHeader(value: string): string {
 function buildSealCode(secuencia: string, textoPosterior: string): string {
   const posterior = textoPosterior.trim();
   return posterior ? `${secuencia}${posterior}` : `${secuencia}`;
+}
+
+/** Serie desde/hasta tal como se muestra en Carga: secuencia + texto posterior concatenado. */
+function serieDesdeConPosterior(lot: Pick<LotRow, "secuenciaInicial" | "textoPosterior">): string {
+  return buildSealCode(lot.secuenciaInicial, lot.textoPosterior);
+}
+
+function serieHastaConPosterior(lot: Pick<LotRow, "secuenciaFinal" | "textoPosterior">): string {
+  return buildSealCode(lot.secuenciaFinal, lot.textoPosterior);
+}
+
+/** Columna que indica si el lote sigue en bodega o ya fue despachado (persona, solicitante, garita/depósito). */
+function formatLotUbicacionDespacho(lot: LotRow): string {
+  if (lot.estado === "DISPONIBLE") {
+    return `En bodega — ${lot.bodega || "-"}`;
+  }
+  const persona = lot.despachoPersona?.trim();
+  const solicitado = lot.despachoSolicitadoPor?.trim();
+  const deposito = lot.despachoGaritaDeposito?.trim();
+  if (persona || solicitado || deposito) {
+    const parts: string[] = ["Despachado"];
+    if (persona) parts.push(`a ${persona}`);
+    if (solicitado) parts.push(`solicitado por ${solicitado}`);
+    if (deposito) parts.push(`garita / depósito ${deposito}`);
+    return parts.join(" · ");
+  }
+  return lot.bodega?.trim() ? lot.bodega : "Despachado";
 }
 
 function buildCodigoLote(secuenciaInicial: string, secuenciaFinal: string, textoPosterior: string): string {
@@ -1629,11 +2974,11 @@ function render(): void {
         <td>${row.patio}</td>
         <td>${row.tipoSello}</td>
         <td>${row.lote}</td>
-        <td>${row.secuenciaInicial}</td>
-        <td>${row.secuenciaFinal}</td>
-        <td>${row.textoPosterior || "-"}</td>
+        <td>${serieDesdeConPosterior(row)}</td>
+        <td>${serieHastaConPosterior(row)}</td>
+        <td>${expandSerieRange(row.secuenciaInicial, row.secuenciaFinal).length}</td>
         <td>${row.caja}</td>
-        <td>${row.bodega}</td>
+        <td>${formatLotUbicacionDespacho(row)}</td>
         <td>
           <button class="btn small ${row.estado === "DESPACHADO" ? "disabled" : ""}" data-edit="${row.id}" ${
             row.estado === "DESPACHADO" ? "disabled" : ""
@@ -1675,6 +3020,7 @@ function render(): void {
         <td><input data-pi="${i}" data-field="secuenciaInicial" value="${row.secuenciaInicial}" /></td>
         <td><input data-pi="${i}" data-field="secuenciaFinal" value="${row.secuenciaFinal}" /></td>
         <td><input data-pi="${i}" data-field="textoPosterior" value="${row.textoPosterior}" /></td>
+        <td>${expandSerieRange(row.secuenciaInicial, row.secuenciaFinal).length}</td>
         <td>${row.caja}</td>
         <td><button class="btn small danger" data-remove-preview="${i}">Eliminar</button></td>
       </tr>`
@@ -1727,7 +3073,6 @@ function render(): void {
             </select>
           </label>
           <div class="inline-btns">
-            <button class="btn secondary small" data-unique="${i}">Codigo de Sello Unico</button>
             <button class="btn danger small" data-remove-dispatch="${i}">Eliminar</button>
           </div>
           <label>Naviera
@@ -1791,23 +3136,39 @@ function render(): void {
 
   const stockRowsHtml = paginatedSealRows
     .map(
-      (row) => `
+      (row) => {
+        const estatus = deriveSealEstatus(row);
+        const actividadUI = deriveSealActividadUI(row);
+        const observacionFull = [row.observacionInhabilitacion, row.comentarios].filter(Boolean).join(" | ");
+        const observacionShort = observacionFull.length > 60 ? `${observacionFull.slice(0, 60)}…` : observacionFull;
+        const selloDevTxt = row.selloDevueltoTxt || "-";
+        const clienteCol = (row.clienteNotaSeLoLlevo && row.clienteNotaSeLoLlevo.trim())
+          ? row.clienteNotaSeLoLlevo
+          : (row.clienteFinal || "-");
+        const salioPatio = row.estadoPatio === "SALIO_PATIO";
+        const estatusCellHtml = salioPatio
+          ? `<span class="badge ${sealEstatusBadgeClass(estatus)} estatus-readonly" title="Bloqueado: contenedor salió del patio">${SEAL_ESTATUS_OPTIONS.find((o) => o.value === estatus)?.label ?? estatus}</span>`
+          : `<select data-estatus="${row.id}" class="estatus-select estatus-${estatus.toLowerCase()}">
+              ${SEAL_ESTATUS_OPTIONS.map(
+                (op) =>
+                  `<option value="${op.value}" ${estatus === op.value ? "selected" : ""}>${op.label}</option>`
+              ).join("")}
+            </select>`;
+        const actividadCellHtml = salioPatio
+          ? `<span class="badge actividad-readonly actividad-${actividadUI.toLowerCase()}" title="Bloqueado: contenedor salió del patio">${SEAL_ACTIVIDAD_UI_OPTIONS.find((o) => o.value === actividadUI)?.label ?? actividadUI}</span>`
+          : `<select data-actividad-ui="${row.id}" class="actividad-select actividad-${actividadUI.toLowerCase()}">
+              ${SEAL_ACTIVIDAD_UI_OPTIONS.map(
+                (op) =>
+                  `<option value="${op.value}" ${actividadUI === op.value ? "selected" : ""}>${op.label}</option>`
+              ).join("")}
+            </select>`;
+        return `
     <tr>
       <td>${row.naviera}</td>
       <td>${row.tipoSello}</td>
       <td>${row.codigoSello}</td>
       <td>${row.caja}</td>
-      <td><span class="badge ${
-        row.actividad === "USADO"
-          ? "ok"
-          : row.actividad === "LIBRE"
-            ? "info"
-            : row.actividad === "ROTO"
-              ? "warn"
-              : row.actividad === "DEVUELTO"
-                ? "neutral"
-                : "blue"
-      }">${row.actividad}</span></td>
+      <td>${actividadCellHtml}</td>
       <td>${row.fechaDespachoCaja}</td>
       <td>${row.usuarioDespachoCaja}</td>
       <td>${row.solicitadoPor}</td>
@@ -1816,188 +3177,271 @@ function render(): void {
       <td>${row.contenedor || "-"}</td>
       <td>${row.booking || "-"}</td>
       <td>${row.fechaDespachoContenedor || "-"}</td>
-      <td>
-        <select data-danado="${row.id}">
-          <option value="NO" ${row.danado === "NO" ? "selected" : ""}>NO</option>
-          <option value="SI" ${row.danado === "SI" ? "selected" : ""}>SI</option>
-        </select>
-      </td>
-      <td>${row.observacionInhabilitacion || "-"}</td>
+      <td>${row.estadoPatio || "-"}</td>
       <td>${row.usuarioInhabilitacion || "-"}</td>
-      <td title="${(row.comentarios || "").replace(/"/g, "'")}">${row.comentarios ? (row.comentarios.length > 40 ? `${row.comentarios.slice(0, 40)}…` : row.comentarios) : "-"}</td>
-      <td>
-        <button class="btn small danger" data-inhabilitar="${row.id}" ${
-          row.danado !== "SI" || row.inhabilitado ? "disabled" : ""
-        }>
-          ${row.inhabilitado ? "Inhabilitado" : "Inhabilitar"}
-        </button>
-      </td>
-    </tr>`
+      <td title="${observacionFull.replace(/"/g, "'")}">${observacionShort || "-"}</td>
+      <td>${estatusCellHtml}</td>
+      <td>${escapeHtml(clienteCol)}</td>
+      <td>${escapeHtml(selloDevTxt)}</td>
+    </tr>`;
+      }
     )
     .join("");
 
-  const libreByTipo = sealStockRows
-    .filter((r) => r.actividad === "LIBRE")
-    .reduce<Record<string, number>>((acc, row) => {
-      acc[row.tipoSello] = (acc[row.tipoSello] ?? 0) + 1;
-      return acc;
-    }, {});
-  const libreCards = Object.entries(libreByTipo)
-    .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(
-      ([tipo, total]) => `
-      <article class="count-card">
-        <h4>${tipo}</h4>
-        <p>${total}</p>
+  const libreByTipoNav = (nav: "ONE" | "SEABOARD") =>
+    sealStockRows
+      .filter((r) => r.actividad === "LIBRE" && normalizeNavieraName(r.naviera) === nav)
+      .reduce<Record<string, number>>((acc, row) => {
+        acc[row.tipoSello] = (acc[row.tipoSello] ?? 0) + 1;
+        return acc;
+      }, {});
+  const libreOneByTipo = libreByTipoNav("ONE");
+  const libreSeaboardByTipo = libreByTipoNav("SEABOARD");
+  const libreTipoCardsHtml = (rec: Record<string, number>, variant: "one" | "seaboard") =>
+    Object.entries(rec)
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(
+        ([tipo, total]) => `
+      <article class="count-card count-card--indicator count-card--indicator-${variant}">
+        <h4 class="count-card__label">${escapeHtml(tipo)}</h4>
+        <p class="count-card__value"><span class="count-card__number">${total}</span></p>
       </article>`
-    )
-    .join("");
+      )
+      .join("") ||
+    `<span class="count-empty count-empty--indicators">Sin sellos <strong>LIBRE</strong> para esta naviera.</span>`;
+  const libreOneCardsHtml = libreTipoCardsHtml(libreOneByTipo, "one");
+  const libreSeaboardCardsHtml = libreTipoCardsHtml(libreSeaboardByTipo, "seaboard");
 
   const pageButtons = buildCompactPageButtonsHtml(reportTotalPages, safeReportPage, "data-report-page");
 
   const editingLot = editingLotId ? lots.find((l) => l.id === editingLotId) ?? null : null;
 
   const cargaScreen = `
-    <header>
-      <h1>Carga de Caja de Lotes de Sellos</h1>
-      <div class="actions">
-        <button class="btn ghost" id="downloadTemplate">Descargar Plantilla de Excel</button>
-        <button class="btn" id="openImport">Importar Sellos de forma masiva</button>
-        <button class="btn secondary" id="changeWarehouse">Cambio de Bodega</button>
-        <button class="btn success" id="dispatchLot">Despachar Caja</button>
-        <input id="excelUpload" type="file" accept=".xlsx" hidden />
-      </div>
-    </header>
+    <header><h1>Carga de Caja de Lotes de Sellos</h1></header>
+    <input id="excelUpload" type="file" accept=".xlsx" hidden />
+    <div class="rfs-report-layout">
+      <aside class="rfs-report-sidebar">
+        <div class="rfs-filtros-card">
+          <h3>FILTROS</h3>
+          <div class="rfs-filtros-body">
+            <label>Desde<input id="fDesde" type="date" value="${cargaFilterState.desde}" /></label>
+            <label>Hasta<input id="fHasta" type="date" value="${cargaFilterState.hasta}" /></label>
+            <label>Naviera
+              <select id="fNaviera">
+                <option value="">Todas las Navieras</option>
+                ${navieraOptions
+                  .map((n) => `<option value="${n}" ${cargaFilterState.naviera === n ? "selected" : ""}>${n}</option>`)
+                  .join("")}
+              </select>
+            </label>
+            <label>Tipo de Patio
+              <select id="fTipoPatio">
+                <option value="">Todos</option>
+                ${patioOptions
+                  .map((p) => `<option value="${p}" ${cargaFilterState.tipoPatio === p ? "selected" : ""}>${p}</option>`)
+                  .join("")}
+              </select>
+            </label>
+            <label>Tipo de Sello
+              <select id="fTipoSello">
+                <option value="">Todos</option>
+                ${tipoSelloFilterOptions
+                  .map((t) => `<option value="${t}" ${cargaFilterState.tipoSello === t ? "selected" : ""}>${t}</option>`)
+                  .join("")}
+              </select>
+            </label>
+            <label>Estado
+              <select id="fEstado">
+                <option value="">Todos</option>
+                <option value="DISPONIBLE" ${cargaFilterState.estado === "DISPONIBLE" ? "selected" : ""}>DISPONIBLE</option>
+                <option value="DESPACHADO" ${cargaFilterState.estado === "DESPACHADO" ? "selected" : ""}>DESPACHADO</option>
+              </select>
+            </label>
+            <label>Código de lote
+              <input
+                id="fCodigoLote"
+                type="search"
+                placeholder="Buscar codigo de lote"
+                list="fCodigoLoteList"
+                value="${escapeHtml(cargaFilterState.codigoLote)}"
+              />
+            </label>
+            <datalist id="fCodigoLoteList">
+              ${Array.from(new Set(lots.map((l) => l.codigoLote).filter(Boolean)))
+                .sort()
+                .map((c) => `<option value="${escapeHtml(c)}"></option>`)
+                .join("")}
+            </datalist>
+            <button class="btn" id="applyFilter">Filtrar</button>
+          </div>
+        </div>
+      </aside>
 
-    <section class="card">
-      <h2>Filtros</h2>
-      <div class="filters">
-        <input id="fDesde" type="date" value="${cargaFilterState.desde}" />
-        <input id="fHasta" type="date" value="${cargaFilterState.hasta}" />
-        <select id="fNaviera">
-          <option value="">Naviera</option>
-          ${navieraOptions
-            .map((n) => `<option value="${n}" ${cargaFilterState.naviera === n ? "selected" : ""}>${n}</option>`)
-            .join("")}
-        </select>
-        <select id="fTipoPatio">
-          <option value="">Tipo de Patio</option>
-          ${patioOptions
-            .map((p) => `<option value="${p}" ${cargaFilterState.tipoPatio === p ? "selected" : ""}>${p}</option>`)
-            .join("")}
-        </select>
-        <select id="fTipoSello">
-          <option value="">Tipo de Sello</option>
-          ${tipoSelloFilterOptions
-            .map((t) => `<option value="${t}" ${cargaFilterState.tipoSello === t ? "selected" : ""}>${t}</option>`)
-            .join("")}
-        </select>
-        <select id="fEstado">
-          <option value="">Estado</option>
-          <option value="DISPONIBLE" ${cargaFilterState.estado === "DISPONIBLE" ? "selected" : ""}>DISPONIBLE</option>
-          <option value="DESPACHADO" ${cargaFilterState.estado === "DESPACHADO" ? "selected" : ""}>DESPACHADO</option>
-        </select>
-        <button class="btn" id="applyFilter">Filtrar</button>
-      </div>
-    </section>
-
-    <section class="card table-wrap">
-      <div class="actions" style="margin-bottom:8px">
-        <button class="btn secondary" id="exportCargaExcel">Exportar Excel</button>
-      </div>
-      <table id="tablaCargaLotes">
-        <thead>
-          <tr>
-            <th><input type="checkbox" id="selectAllLots" title="Seleccionar todo" ${allFilteredSelected ? "checked" : ""} /></th><th>Fecha</th><th>Estado</th><th>Codigo de Lote</th><th>Naviera</th><th>Patio</th>
-            <th>Tipo Sello</th><th>Lote</th><th>Serie Desde</th><th>Serie Hasta</th>
-            <th>Texto posterior</th><th>#Caja</th><th>Bodega</th><th>Acciones</th>
-          </tr>
-        </thead>
-        <tbody>${tableRows || "<tr><td colspan='14'>Sin resultados</td></tr>"}</tbody>
-      </table>
-      <div class="pagination">
-        <span>Mostrando ${filteredLots.length === 0 ? 0 : (safeCargaPage - 1) * cargaPageSize + 1} - ${Math.min(
-          safeCargaPage * cargaPageSize,
-          filteredLots.length
-        )} de ${filteredLots.length}</span>
-        <div class="pagination-controls">
-          <button class="btn small" id="prevCargaPage" ${safeCargaPage <= 1 ? "disabled" : ""}>Anterior</button>
-          ${cargaPageButtons}
-          <button class="btn small" id="nextCargaPage" ${safeCargaPage >= cargaTotalPages ? "disabled" : ""}>Siguiente</button>
+      <div class="rfs-report-main">
+        <div class="rfs-report-toolbar rfs-toolbar-carga">
+          <button class="btn rfs-btn-importar" id="openImport">Importar Sellos de forma masiva</button>
+          <button class="btn rfs-btn-plantilla" id="downloadTemplate">Descargar Plantilla de Excel</button>
+          <button class="btn rfs-btn-bodega" id="changeWarehouse">Cambio de Bodega</button>
+          <button class="btn rfs-btn-despachar" id="dispatchLot">Despachar Caja</button>
+          <div class="rfs-toolbar-break"></div>
+          <button class="btn excel" id="exportCargaExcel">Descargar a Excel</button>
+          <button class="btn cyan" id="copyCargaClipboard">Copiar al portapapeles</button>
+        </div>
+        <div class="rfs-table-controls">
+          <span class="rfs-show-entries">
+            Show
+            <select id="cargaShowEntries">
+              <option value="20" selected>20</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+              <option value="0">All</option>
+            </select>
+            entries
+          </span>
+          <span class="rfs-search-right">
+            Search:
+            <input id="searchCarga" type="search" placeholder="" />
+          </span>
+        </div>
+        <div class="rfs-table-scroll">
+          <table id="tablaCargaLotes">
+            <thead>
+              <tr>
+                <th><input type="checkbox" id="selectAllLots" title="Seleccionar todo" ${allFilteredSelected ? "checked" : ""} /></th><th>Fecha</th><th>Estado</th><th>Codigo de Lote</th><th>Naviera</th><th>Patio</th>
+                <th>Tipo Sello</th><th>Lote</th><th>Serie Desde</th><th>Serie Hasta</th>
+                <th>Cantidad de Sellos</th><th>#Caja</th><th>Ubicación (bodega o despacho)</th><th>Acciones</th>
+              </tr>
+            </thead>
+            <tbody>${tableRows || "<tr><td colspan='14'>Sin resultados</td></tr>"}</tbody>
+          </table>
+        </div>
+        <div class="pagination">
+          <span>Mostrando ${filteredLots.length === 0 ? 0 : (safeCargaPage - 1) * cargaPageSize + 1} - ${Math.min(
+            safeCargaPage * cargaPageSize,
+            filteredLots.length
+          )} de ${filteredLots.length}</span>
+          <div class="pagination-controls">
+            <button class="btn small" id="prevCargaPage" ${safeCargaPage <= 1 ? "disabled" : ""}>Anterior</button>
+            ${cargaPageButtons}
+            <button class="btn small" id="nextCargaPage" ${safeCargaPage >= cargaTotalPages ? "disabled" : ""}>Siguiente</button>
+          </div>
         </div>
       </div>
-    </section>
+    </div>
   `;
 
   const reporteScreen = `
-    <header>
-      <h1>Reporte de Stock Sellos y Precintos</h1>
-      <div class="report-header-row">
-        <div class="actions">
-          <button class="btn secondary" id="openManualRegister">Registrar Precinto Manual</button>
-          <button class="btn" id="openDevolucionRechazo">Registrar Devolucion o Rechazo</button>
-        </div>
-        <section class="count-box">
-          <h3>Sellos LIBRE por tipo</h3>
-          <div class="count-grid">
-            ${libreCards || "<span class='count-empty'>Sin sellos en actividad LIBRE</span>"}
+    <header><h1>Reporte de Stock Sellos y Precintos</h1></header>
+    <div class="rfs-report-layout">
+      <aside class="rfs-report-sidebar">
+        <div class="rfs-filtros-card">
+          <h3>FILTROS</h3>
+          <div class="rfs-filtros-body">
+            <label>Desde<input id="rfDesde" type="date" /></label>
+            <label>Hasta<input id="rfHasta" type="date" /></label>
+            <label>Naviera
+              <select id="rfNaviera">
+                <option value="">Todas las Navieras</option>
+                ${reportNavieraOptions.map((v) => `<option value="${v}">${v}</option>`).join("")}
+              </select>
+            </label>
+            <label>Tipo de Sello
+              <select id="rfTipoSello">
+                <option value="">Todos</option>
+                ${reportTipoSelloOptions.map((v) => `<option value="${v}">${v}</option>`).join("")}
+              </select>
+            </label>
+            <label>Patio
+              <select id="rfPatio">
+                <option value="">Todos los Patios</option>
+                ${reportPatioOptions.map((v) => `<option value="${v}">${v}</option>`).join("")}
+              </select>
+            </label>
+            <label>Código de Sello<input id="rfCodigo" type="search" placeholder="Buscar..." /></label>
+            <label>Código de Lote
+              <input id="rfCodigoLote" type="search" placeholder="Buscar..." list="rfCodigoLoteList" />
+              <datalist id="rfCodigoLoteList">
+                ${Array.from(new Set(sealStockRows.map((r) => r.sourceCodigoLote).filter(Boolean)))
+                  .sort()
+                  .map((c) => `<option value="${c}"></option>`)
+                  .join("")}
+              </datalist>
+            </label>
+            <label>Estatus
+              <select id="rfEstatus">
+                <option value="">Todos</option>
+                <option value="HABILITADO">Habilitado</option>
+                <option value="INHABILITADO">Inhabilitado</option>
+                <option value="ASISTENCIA">Asistencia</option>
+                <option value="REPOSICION_SELLO">Reposición sello</option>
+                <option value="EXPORTACION">Exportación</option>
+              </select>
+            </label>
+            <button class="btn" id="applyReportFilter">Filtrar</button>
           </div>
-        </section>
-      </div>
-    </header>
-
-    <section class="report-layout">
-      <aside class="report-filters card">
-        <h3>Filtros</h3>
-        <input id="rfDesde" type="date" />
-        <input id="rfHasta" type="date" />
-        <select id="rfNaviera">
-          <option value="">Naviera</option>
-          ${reportNavieraOptions.map((v) => `<option value="${v}">${v}</option>`).join("")}
-        </select>
-        <select id="rfTipoSello">
-          <option value="">Tipo de Sello</option>
-          ${reportTipoSelloOptions.map((v) => `<option value="${v}">${v}</option>`).join("")}
-        </select>
-        <select id="rfPatio">
-          <option value="">Patio</option>
-          ${reportPatioOptions.map((v) => `<option value="${v}">${v}</option>`).join("")}
-        </select>
-        <input id="rfCodigo" placeholder="Buscar codigo de sello" />
-        <label class="inline">
-          Actividad
-          <select id="rfActividad">
-            <option value="">Todas</option>
-            ${reportActividadOptions.map((a) => `<option value="${a}">${a}</option>`).join("")}
-          </select>
-        </label>
-        <label class="inline">
-          Dañado
-          <select id="rfDanado">
-            <option value="">Todos</option>
-            <option value="SI">SI</option>
-            <option value="NO">NO</option>
-          </select>
-        </label>
-        <button class="btn" id="applyReportFilter">Filtrar</button>
+        </div>
       </aside>
 
-      <section class="card table-wrap">
-        <div class="actions" style="margin-bottom:8px">
-          <button class="btn" id="simularDespachoExportaciones">Despacho (simulación a Salidas)</button>
-          <button class="btn secondary" id="exportStockExcel">Exportar Excel</button>
+      <div class="rfs-report-main">
+        <div class="rfs-stock-header">
+          <div class="rfs-stock-actions">
+            <button class="btn secondary rfs-btn-stock-manual" id="openManualRegister">Registrar Precinto Manual</button>
+            <button class="btn rfs-btn-stock-devrech" id="openDevolucionRechazo">Registrar Devolucion o Rechazo</button>
+            <button class="btn warn rfs-btn-stock-repint" id="openRepInterna">Registrar Rep. Interna</button>
+          </div>
+          <div class="rfs-stock-indicators">
+            <section class="count-box count-box--nav-one stock-indicator-panel" aria-label="Sellos ONE">
+              <header class="count-box__header">
+                <h3 class="count-box__title">Sellos ONE</h3>
+                <p class="count-box__subtitle">LIBRE por tipo de sello</p>
+              </header>
+              <div class="count-grid count-grid--nav-libre">${libreOneCardsHtml}</div>
+            </section>
+            <section class="count-box count-box--nav-seaboard stock-indicator-panel" aria-label="Sellos Seaboard Marine">
+              <header class="count-box__header">
+                <h3 class="count-box__title">Sellos Seaboard Marine</h3>
+                <p class="count-box__subtitle">LIBRE por tipo de sello</p>
+              </header>
+              <div class="count-grid count-grid--nav-libre">${libreSeaboardCardsHtml}</div>
+            </section>
+          </div>
         </div>
-        <table id="tablaReporteStock">
-          <thead>
-            <tr>
-              <th>Naviera</th><th>Tipo Sello</th><th>Codigo Sello</th><th>#Caja</th><th>Actividad</th>
-              <th>Fecha Despacho Caja</th><th>Usuario Despacho Caja</th><th>Solicitado por</th><th>Despachado a</th>
-              <th>Deposito Destino</th><th>Contenedor</th><th>Booking</th><th>Fecha Despacho Contenedor</th>
-              <th>Dañado</th><th>Observacion Inhabilitacion</th><th>Usuario Inhabilitacion</th><th>Comentarios</th><th>Acciones</th>
-            </tr>
-          </thead>
-          <tbody>${stockRowsHtml || "<tr><td colspan='18'>Sin codigos despachados</td></tr>"}</tbody>
-        </table>
+
+        <div class="rfs-report-toolbar">
+          <button class="btn primary" id="simularDespachoExportaciones">Despacho (simulación a Salidas)</button>
+          <span class="rfs-toolbar-spacer"></span>
+          <button class="btn excel" id="exportStockExcel">Descargar a Excel</button>
+          <button class="btn cyan" id="copyStockClipboard">Copiar al portapapeles</button>
+        </div>
+        <div class="rfs-table-controls">
+          <span class="rfs-show-entries">
+            Show
+            <select id="stockShowEntries">
+              <option value="20" selected>20</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+              <option value="0">All</option>
+            </select>
+            entries
+          </span>
+          <span class="rfs-search-right">
+            Search:
+            <input id="searchStock" type="search" placeholder="" />
+          </span>
+        </div>
+        <div class="rfs-table-scroll">
+          <table id="tablaReporteStock">
+            <thead>
+              <tr>
+                <th>Naviera</th><th>Tipo Sello</th><th>Codigo Sello</th><th>#Caja</th><th>Actividad</th>
+                <th>Fecha Despacho Caja</th><th>Usuario Despacho Caja</th><th>Solicitado por</th><th>Despachado a</th>
+                <th>Deposito Destino</th><th>Contenedor</th><th>Booking</th><th>Fecha Despacho Contenedor</th><th>Estado patio</th>
+                <th>Usuario Inhabilitacion</th><th>Observación/Comentarios</th><th>Estatus</th><th>Cliente</th><th>Sello devuelto</th>
+              </tr>
+            </thead>
+            <tbody>${stockRowsHtml || "<tr><td colspan='19'>Sin codigos despachados</td></tr>"}</tbody>
+          </table>
+        </div>
         <div class="pagination">
           <span>Mostrando ${filteredSealRows.length === 0 ? 0 : (safeReportPage - 1) * reportPageSize + 1} - ${Math.min(
             safeReportPage * reportPageSize,
@@ -2009,8 +3453,8 @@ function render(): void {
             <button class="btn small" id="nextReportPage" ${safeReportPage >= reportTotalPages ? "disabled" : ""}>Siguiente</button>
           </div>
         </div>
-      </section>
-    </section>
+      </div>
+    </div>
   `;
 
   const exportSealRowsHtml = exportSealRows
@@ -2145,7 +3589,11 @@ function render(): void {
         <td>${escapeHtml(r.booking)}</td>
         <td>${escapeHtml(r.codigoRfs)}</td>
         <td>${escapeHtml(r.fechaIngreso)}</td>
-        <td><button type="button" class="btn small danger" data-delete-export-ingreso="${r.id}">Eliminar</button></td>
+        <td class="export-acciones">
+          <button type="button" class="btn small" data-export-edit-interno="${r.id}" data-export-edit-source="ingreso">Editar Sellos Interno</button>
+          <button type="button" class="btn small" data-export-edit-asistencia="${r.id}" data-export-edit-source="ingreso">Editar Sello Asistencia</button>
+          <button type="button" class="btn small danger" data-delete-export-ingreso="${r.id}">Eliminar</button>
+        </td>
       </tr>`
     )
     .join("");
@@ -2167,47 +3615,103 @@ function render(): void {
         <td>${escapeHtml(r.eirInspeccion)}</td>
         <td>${escapeHtml(r.fechaIngreso)}</td>
         <td>${escapeHtml(r.fechaIngresoPortero)}</td>
-        <td><button type="button" class="btn small danger" data-delete-export-salida="${r.id}">Eliminar</button></td>
+        <td class="export-salida-acciones">
+          <button type="button" class="btn small" data-export-edit-interno="${r.id}" data-export-edit-source="salida">Editar Sellos Interno</button>
+          <button type="button" class="btn small" data-export-edit-asistencia="${r.id}" data-export-edit-source="salida">Editar Sello Asistencia</button>
+          <button type="button" class="btn small danger" data-delete-export-salida="${r.id}">Eliminar</button>
+        </td>
       </tr>`
     )
     .join("");
 
   const exportHubScreen = `
     <header><h1>Ingresos de Exportación</h1></header>
-    <section class="card">
-      <div class="actions" style="gap:10px;flex-wrap:wrap">
-        <button type="button" class="btn" id="openExportTurnoDialog">+ Ingreso de Exportación por Turno</button>
-        <button type="button" class="btn secondary" id="openExportManualDialog">+ Ingreso de Exportación</button>
+    <div class="export-screen-root">
+    <div class="rfs-report-layout rfs-report-layout--full">
+      <div class="rfs-report-main">
+        <div class="rfs-report-toolbar">
+          <button type="button" class="btn primary" id="openExportTurnoDialog">+ Ingreso de Exportación por Turno</button>
+          <button type="button" class="btn primary" id="openExportManualDialog">+ Ingreso de Exportación</button>
+          <span class="rfs-toolbar-spacer"></span>
+          <button class="btn excel" id="exportExpIngExcel">Descargar a Excel</button>
+          <button class="btn cyan" id="copyExpIngClipboard">Copiar al portapapeles</button>
+        </div>
+        <div class="rfs-table-controls">
+          <span class="rfs-show-entries">
+            Show
+            <select id="expIngShowEntries">
+              <option value="20" selected>20</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+              <option value="0">All</option>
+            </select>
+            entries
+          </span>
+          <span class="rfs-search-right">
+            Search:
+            <input id="searchExpIng" type="search" placeholder="" />
+          </span>
+        </div>
+        <div class="rfs-table-scroll">
+          <table id="tablaExportIngresos">
+            <thead>
+              <tr>
+                <th>Turno</th><th>Cliente</th><th>Nombre del chofer</th><th>Placa del vehículo</th><th>Patio</th>
+                <th>Empresa de transporte</th><th>Naviera</th><th>Booking</th><th>Código RFS</th><th>Fecha de ingreso</th><th>Acciones</th>
+              </tr>
+            </thead>
+            <tbody>${exportIngresoRowsHtml || "<tr><td colspan='11'>Sin ingresos registrados.</td></tr>"}</tbody>
+          </table>
+        </div>
       </div>
-    </section>
-    <section class="card table-wrap">
-      <h3>Registros de ingreso</h3>
-      <table id="tablaExportIngresos">
-        <thead>
-          <tr>
-            <th>Turno</th><th>Cliente</th><th>Nombre del chofer</th><th>Placa del vehículo</th><th>Patio</th>
-            <th>Empresa de transporte</th><th>Naviera</th><th>Booking</th><th>Código RFS</th><th>Fecha de ingreso</th><th>Acciones</th>
-          </tr>
-        </thead>
-        <tbody>${exportIngresoRowsHtml || "<tr><td colspan='11'>Sin ingresos registrados.</td></tr>"}</tbody>
-      </table>
-    </section>
+    </div>
+    ${buildExportEditInscreenPanel("ingreso")}
+    </div>
   `;
 
   const exportSalidaScreenFull = `
     <header><h1>Salidas de Exportación</h1></header>
-    <section class="card table-wrap">
-      <table id="tablaExportSalidas">
-        <thead>
-          <tr>
-            <th>EIR</th><th>Cliente</th><th>Patio</th><th>Usuario ingreso</th><th>Nombre del chofer</th><th>Cédula del chofer</th>
-            <th>Placa del vehículo</th><th>Booking</th><th>Contenedor</th><th>Código RFS</th><th>Naviera</th><th>EIR de inspección</th>
-            <th>Fecha de ingreso</th><th>Fecha ingreso portero</th><th>Acciones</th>
-          </tr>
-        </thead>
-        <tbody>${exportSalidaRowsHtml || "<tr><td colspan='15'>Sin salidas registradas. Use Despacho en el reporte de stock para simular el traslado desde ingresos.</td></tr>"}</tbody>
-      </table>
-    </section>
+    <div class="export-screen-root">
+    <div class="rfs-report-layout rfs-report-layout--full">
+      <div class="rfs-report-main">
+        <div class="rfs-report-toolbar">
+          <button class="btn primary" id="generarDescargaExpSal">Generar Descarga Reporte Salidas</button>
+          <span class="rfs-toolbar-spacer"></span>
+          <button class="btn excel" id="exportExpSalExcel">Descargar a Excel</button>
+          <button class="btn cyan" id="copyExpSalClipboard">Copiar al portapapeles</button>
+        </div>
+        <div class="rfs-table-controls">
+          <span class="rfs-show-entries">
+            Show
+            <select id="expSalShowEntries">
+              <option value="20" selected>20</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+              <option value="0">All</option>
+            </select>
+            entries
+          </span>
+          <span class="rfs-search-right">
+            Search:
+            <input id="searchExpSal" type="search" placeholder="" />
+          </span>
+        </div>
+        <div class="rfs-table-scroll">
+          <table id="tablaExportSalidas">
+            <thead>
+              <tr>
+                <th>EIR</th><th>Cliente</th><th>Patio</th><th>Usuario ingreso</th><th>Nombre del chofer</th><th>Cédula del chofer</th>
+                <th>Placa del vehículo</th><th>Booking</th><th>Contenedor</th><th>Código RFS</th><th>Naviera</th><th>EIR de inspección</th>
+                <th>Fecha de ingreso</th><th>Fecha ingreso portero</th><th>Acciones</th>
+              </tr>
+            </thead>
+            <tbody>${exportSalidaRowsHtml || "<tr><td colspan='15'>Sin salidas registradas. Use Despacho en el reporte de stock para simular el traslado desde ingresos.</td></tr>"}</tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    ${buildExportEditInscreenPanel("salida")}
+    </div>
   `;
 
   const exportTurnoDialogBody = `
@@ -2417,6 +3921,12 @@ function render(): void {
     .map((b) => `<option value="${escapeHtml(b)}">${escapeHtml(b)}</option>`)
     .join("");
 
+  const repIntIsManual = repIntTurnoSel.trim() === "MANUAL";
+  const repIntIngRow =
+    !repIntIsManual && repIntTurnoSel.trim()
+      ? exportIngresoRows.find((r) => r.turno === repIntTurnoSel.trim())
+      : undefined;
+
   const catalogMotivoRowsHtml = catalogItems
     .filter((c) => c.tipo === "MOTIVO")
     .map(
@@ -2494,17 +4004,73 @@ function render(): void {
   const devLabelEstatusFisico = (v: string) =>
     v === "OPERATIVO" ? "Operativo" : v === "DAÑADO" ? "Dañado" : "-";
 
-  const devTipoBadgeClass = (tm: DevolucionTipoMov): string =>
-    tm === "DEVOLUCION" ? "dev-badge dev-badge--dev" : tm === "RECHAZO" ? "dev-badge dev-badge--rechazo" : "dev-badge dev-badge--repint";
-  const devTipoBadgeLabel = (tm: DevolucionTipoMov): string =>
-    tm === "DEVOLUCION" ? "Devolución" : tm === "RECHAZO" ? "Rechazo" : "Rep. interna";
+  const devTipoBadgeClass = (r: DevolucionRechazoReportRow): string => {
+    if (r.tipoMovimiento === "RECHAZO") return "dev-badge dev-badge--rechazo";
+    if (r.tipoMovimiento === "DEVOLUCION") return "dev-badge dev-badge--dev";
+    if (r.tipoMovimiento === "REP_INTERNA") {
+      return r.repInternaSubtipo === "ASISTENCIA"
+        ? "dev-badge dev-badge--asistencia"
+        : "dev-badge dev-badge--interno";
+    }
+    return "dev-badge";
+  };
+  const devTipoBadgeLabel = (r: DevolucionRechazoReportRow): string => {
+    if (r.tipoMovimiento === "RECHAZO") return "Rechazo";
+    if (r.tipoMovimiento === "DEVOLUCION") return "Devolución";
+    if (r.tipoMovimiento === "REP_INTERNA") {
+      return r.repInternaSubtipo === "ASISTENCIA" ? "Asistencia" : "Interno";
+    }
+    return "-";
+  };
+
+  const devSelloTipoColumnas: { key: string; label: string }[] = [
+    { key: "VENTOLERA", label: "Ventolera" },
+    { key: "VENTOLERA 1", label: "Ventolera 1" },
+    { key: "VENTOLERA 2", label: "Ventolera 2" },
+    { key: "VENTOLERA 3", label: "Ventolera 3" },
+    { key: "PLASTICO", label: "Plástico" },
+    { key: "KIT DE SEGURIDAD", label: "Kit de seguridad" },
+    { key: "CABLE", label: "Cable" },
+    { key: "METAL", label: "Metal" }
+  ];
+
+  const renderSelloTipoCell = (r: DevolucionRechazoReportRow, key: string): string => {
+    const code = r.sellosPorTipo?.[key];
+    if (code && code.trim()) return `${escapeHtml(code)} – SI`;
+    return "no aplica";
+  };
+
+  const rolReporteDanadoLabel = (rol: DevolucionRechazoReportRow["rolReporteDanado"]): string => {
+    switch (rol) {
+      case "INSPECTOR_INTERNO":
+        return "Inspector Interno";
+      case "INSPECTOR_EXTERNO":
+        return "Inspector Externo";
+      case "CHOFER":
+        return "Chofer";
+      default:
+        return "";
+    }
+  };
+
+  const renderUsuarioReporteDanado = (r: DevolucionRechazoReportRow): string => {
+    const rol = rolReporteDanadoLabel(r.rolReporteDanado);
+    const nombre = (r.nombreReporteDanado || "").trim();
+    if (rol && nombre) return `${escapeHtml(rol)} — ${escapeHtml(nombre)}`;
+    if (nombre) return escapeHtml(nombre);
+    if (rol) return escapeHtml(rol);
+    return "-";
+  };
 
   const devolucionReportHtml = devolucionReportRows
-    .map(
-      (r) => `<tr>
+    .map((r) => {
+      const tipoCols = devSelloTipoColumnas
+        .map((c) => `<td>${renderSelloTipoCell(r, c.key)}</td>`)
+        .join("");
+      return `<tr>
         <td>${r.contenedor || "-"}</td>
         <td>${r.fechaIngreso || "-"}</td>
-        <td>${r.fechaSalida || "-"}</td>
+        <td>${escapeHtml(r.fechaInspeccion || r.fechaRegistro || "-")}</td>
         <td>${r.naviera || "-"}</td>
         <td>${r.deposito || "-"}</td>
         <td>${r.booking || "-"}</td>
@@ -2516,59 +4082,231 @@ function render(): void {
         <td>${escapeHtml(r.turnoReposicion || "-")}</td>
         <td>${r.selloNuevo}</td>
         <td>${r.cajaSelloNuevo}</td>
+        ${tipoCols}
         <td>${r.usuarioIngreso}</td>
-        <td><span class="${devTipoBadgeClass(r.tipoMovimiento)}">${devTipoBadgeLabel(r.tipoMovimiento)}</span></td>
+        <td><span class="${devTipoBadgeClass(r)}">${devTipoBadgeLabel(r)}</span></td>
         <td>${r.regresaSelloFisico ? "SI" : "NO"}</td>
         <td>${devLabelEstatusFisico(r.estatusSelloFisico || "")}</td>
         <td>${r.missingTxt || devLabelEstadoSinEntrega(r.estadoSinEntregaFisica || "")}</td>
         <td>${r.motivo}</td>
+        <td>${renderUsuarioReporteDanado(r)}</td>
         <td><button type="button" class="btn small" data-devolucion-detalle="${r.id}">Ver</button></td>
-      </tr>`
-    )
+      </tr>`;
+    })
     .join("");
+
+  const devSelloTipoHeaders = devSelloTipoColumnas.map((c) => `<th>${escapeHtml(c.label)}</th>`).join("");
+  const devReporteColCount = 23 + devSelloTipoColumnas.length;
+  const devNavieras = Array.from(new Set(devolucionReportRows.map((r) => r.naviera).filter(Boolean))).sort();
+  const devTiposSello = Array.from(new Set(devolucionReportRows.map((r) => r.tipoSello).filter(Boolean))).sort();
 
   const reporteDevolucionScreen = `
     <header><h1>Reporte de Devolucion y Rechazo de Sellos/Precintos</h1></header>
-    <section class="card table-wrap">
-      <div class="actions" style="margin-bottom:8px">
-        <button class="btn secondary" id="exportDevolucionExcel">Exportar Excel</button>
+    <div class="rfs-report-layout">
+      <aside class="rfs-report-sidebar">
+        <div class="rfs-filtros-card">
+          <h3>FILTROS</h3>
+          <div class="rfs-filtros-body">
+            <label>Desde<input id="devFiltDesde" type="date" /></label>
+            <label>Hasta<input id="devFiltHasta" type="date" /></label>
+            <label>Naviera
+              <select id="devFiltNaviera">
+                <option value="">Todas las Navieras</option>
+                ${devNavieras.map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join("")}
+              </select>
+            </label>
+            <label>Tipo de Sello
+              <select id="devFiltTipoSello">
+                <option value="">Todos</option>
+                ${devTiposSello.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join("")}
+              </select>
+            </label>
+            <label>Tipo Movimiento
+              <select id="devFiltTipo">
+                <option value="">Todos</option>
+                <option value="Rechazo">Rechazo</option>
+                <option value="Devolución">Devolución</option>
+                <option value="Asistencia">Asistencia</option>
+                <option value="Interno">Interno</option>
+              </select>
+            </label>
+            <label>Estatus devuelto
+              <select id="devFiltEstatus">
+                <option value="">Todos</option>
+                <option value="Operativo">Operativo</option>
+                <option value="Dañado">Dañado</option>
+              </select>
+            </label>
+            <label>Missing
+              <select id="devFiltMissing">
+                <option value="">Todos</option>
+                <option value="Missing">Missing</option>
+                <option value="Cobro al cliente">Cobro al cliente</option>
+              </select>
+            </label>
+            <button class="btn" id="applyDevolucionFilter">Filtrar</button>
+          </div>
+        </div>
+        <div class="rfs-filtros-card">
+          <h3>BUSCADORES</h3>
+          <div class="rfs-filtros-body">
+            <label>Término<input id="devBuscadorTermino" type="search" placeholder="Buscar..." /></label>
+            <label class="rfs-buscador-label">Buscar Por</label>
+            <div class="rfs-buscador-radios">
+              <label><input type="radio" name="devBuscadorPor" value="0" checked /> Contenedor</label>
+              <label><input type="radio" name="devBuscadorPor" value="5" /> Booking</label>
+              <label><input type="radio" name="devBuscadorPor" value="6" /> Turno</label>
+              <label><input type="radio" name="devBuscadorPor" value="9" /> Sello Devuelto</label>
+              <label><input type="radio" name="devBuscadorPor" value="12" /> Sello Nuevo</label>
+              <label><input type="radio" name="devBuscadorPor" value="10|13" /> # Caja</label>
+              <label><input type="radio" name="devBuscadorPor" value="22" /> Usuario Ingreso</label>
+              <label><input type="radio" name="devBuscadorPor" value="27" /> Motivo</label>
+            </div>
+            <button class="btn" id="devBuscadorBtn">Buscar</button>
+          </div>
+        </div>
+      </aside>
+      <div class="rfs-report-main">
+        <div class="rfs-report-toolbar">
+          <button class="btn primary" id="generarDescargaDevolucion">Generar Descarga Reporte Devolución</button>
+          <span class="rfs-toolbar-spacer"></span>
+          <button class="btn excel" id="exportDevolucionExcel">Descargar a Excel</button>
+          <button class="btn cyan" id="copyDevolucionClipboard">Copiar al portapapeles</button>
+        </div>
+        <div class="rfs-table-controls">
+          <span class="rfs-show-entries">
+            Show
+            <select id="devShowEntries">
+              <option value="20" selected>20</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+              <option value="0">All</option>
+            </select>
+            entries
+          </span>
+          <span class="rfs-search-right">
+            Search:
+            <input id="searchDevolucion" type="search" placeholder="" />
+          </span>
+        </div>
+        <div class="rfs-table-scroll">
+          <table id="tablaReporteDevolucion">
+            <thead>
+              <tr>
+                <th>Contenedor devuelto</th><th>Fecha Ingreso</th><th>Fecha de inspección</th><th>Naviera</th><th>Deposito</th><th>Booking</th><th>Turno contenedor</th>
+                <th>Tipo Contenedor</th><th>Tipo Sello</th><th>Sello Devuelto</th><th>Caja sello devuelto</th><th>Turno reposición</th><th>Sello Nuevo</th><th>Caja sello nuevo</th>
+                ${devSelloTipoHeaders}
+                <th>Usuario Ingreso</th><th>Tipo</th><th>Regresa sello</th><th>Estatus devuelto</th><th>Missing</th><th>Motivo</th><th>Usuario que reporta sello dañado</th><th>Acciones</th>
+              </tr>
+            </thead>
+            <tbody>${devolucionReportHtml || `<tr><td colspan='${devReporteColCount}'>Sin registros de devolucion o rechazo.</td></tr>`}</tbody>
+          </table>
+        </div>
       </div>
-      <table id="tablaReporteDevolucion">
-        <thead>
-          <tr>
-            <th>Contenedor devuelto</th><th>Fecha Ingreso</th><th>Fecha Salida</th><th>Naviera</th><th>Deposito</th><th>Booking</th><th>Turno contenedor</th>
-            <th>Tipo Contenedor</th><th>Tipo Sello</th><th>Sello Devuelto</th><th>Caja sello devuelto</th><th>Turno reposición</th><th>Sello Nuevo</th><th>Caja sello nuevo</th>
-            <th>Usuario Ingreso</th><th>Tipo</th><th>Regresa sello</th><th>Estatus devuelto</th><th>Missing</th><th>Motivo</th><th>Acciones</th>
-          </tr>
-        </thead>
-        <tbody>${devolucionReportHtml || "<tr><td colspan='22'>Sin registros de devolucion o rechazo.</td></tr>"}</tbody>
-      </table>
-    </section>
+    </div>
   `;
 
+  const navieraNavieras = Array.from(new Set(navieroReportRows.map((r) => r.naviera).filter(Boolean))).sort();
+  const navieraPatios = Array.from(new Set(navieroReportRows.map((r) => r.patio).filter(Boolean))).sort();
+  const navieraOperaciones = Array.from(new Set(navieroReportRows.map((r) => r.operacion).filter(Boolean))).sort();
   const navieraScreen = `
     <header><h1>Reporte de Sellos/Precinto Naviera</h1></header>
-    <section class="card table-wrap">
-      <div class="actions" style="margin-bottom:8px">
-        <button class="btn secondary" id="exportNavieroExcel">Exportar Excel</button>
+    <div class="rfs-report-layout">
+      <aside class="rfs-report-sidebar">
+        <div class="rfs-filtros-card">
+          <h3>FILTROS</h3>
+          <div class="rfs-filtros-body">
+            <label>Desde<input id="navFiltDesde" type="date" /></label>
+            <label>Hasta<input id="navFiltHasta" type="date" /></label>
+            <label>Patio
+              <select id="navFiltPatio">
+                <option value="">Todos los Patios</option>
+                ${navieraPatios.map((p) => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join("")}
+              </select>
+            </label>
+            <label>Naviera
+              <select id="navFiltNaviera">
+                <option value="">Todas las Navieras</option>
+                ${navieraNavieras.map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join("")}
+              </select>
+            </label>
+            <label>Operación
+              <select id="navFiltOperacion">
+                <option value="">Todas</option>
+                ${navieraOperaciones.map((o) => `<option value="${escapeHtml(o)}">${escapeHtml(o)}</option>`).join("")}
+              </select>
+            </label>
+            <label>EDI Enviado
+              <select id="navFiltEdi">
+                <option value="">Todos</option>
+                <option value="SI">SI</option>
+                <option value="NO">NO</option>
+              </select>
+            </label>
+            <button class="btn" id="applyNavieraFilter">Filtrar</button>
+          </div>
+        </div>
+        <div class="rfs-filtros-card">
+          <h3>BUSCADORES</h3>
+          <div class="rfs-filtros-body">
+            <label>Término<input id="navBuscadorTermino" type="search" placeholder="Buscar..." /></label>
+            <label class="rfs-buscador-label">Buscar Por</label>
+            <div class="rfs-buscador-radios">
+              <label><input type="radio" name="navBuscadorPor" value="3" checked /> Contenedor</label>
+              <label><input type="radio" name="navBuscadorPor" value="10" /> Booking</label>
+              <label><input type="radio" name="navBuscadorPor" value="0" /> Turno</label>
+              <label><input type="radio" name="navBuscadorPor" value="5" /> Código RFS</label>
+              <label><input type="radio" name="navBuscadorPor" value="11" /> Cliente</label>
+              <label><input type="radio" name="navBuscadorPor" value="14" /> Chofer</label>
+              <label><input type="radio" name="navBuscadorPor" value="18" /> Buque / Nave</label>
+            </div>
+            <button class="btn" id="navBuscadorBtn">Buscar</button>
+          </div>
+        </div>
+      </aside>
+      <div class="rfs-report-main">
+        <div class="rfs-report-toolbar">
+          <button class="btn primary" id="generarDescargaNaviero">Generar Descarga Reporte Naviero</button>
+          <span class="rfs-toolbar-spacer"></span>
+          <button class="btn excel" id="exportNavieroExcel">Descargar a Excel</button>
+          <button class="btn cyan" id="copyNavieroClipboard">Copiar al portapapeles</button>
+        </div>
+        <div class="rfs-table-controls">
+          <span class="rfs-show-entries">
+            Show
+            <select id="navShowEntries">
+              <option value="20" selected>20</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+              <option value="0">All</option>
+            </select>
+            entries
+          </span>
+          <span class="rfs-search-right">
+            Search:
+            <input id="searchNaviera" type="search" placeholder="" />
+          </span>
+        </div>
+        <div class="rfs-table-scroll">
+          <table id="tablaReporteNaviero">
+            <thead>
+              <tr>
+                <th>Turno</th><th>Fecha y Hora del turno</th><th>Patio</th><th>Contenedor</th><th>Naviera</th><th>Codigo RFS</th>
+                <th>Fecha de Registro DMS</th><th>Fecha de Ingreso</th><th>Dias de Estadia</th><th>Fecha de Salida</th><th>Booking</th>
+                <th>Cliente</th><th>Inspector</th><th>Operacion</th><th>Nombre del Chofer</th><th>Placa del Vehiculo</th>
+                <th>Fecha Despacho</th><th>Despachador</th><th>Buque / Nave</th><th>Viaje</th><th>EDI Enviado</th>
+                <th>Fecha Envio EDI</th><th>Motivo In / Out</th><th>Sellos</th><th>EIR Referencial</th>
+                <th>Fecha Ingreso Porteria</th>
+                <th>Ventolera</th><th>Ventolera 1</th><th>Ventolera 2</th><th>Ventolera 3</th>
+                <th>Plastico</th><th>Kit de seguridad</th><th>Cable</th><th>Metal</th>
+                <th># Caja</th><th>Sello Nuevo</th><th>Sello Devuelto</th>
+              </tr>
+            </thead>
+            <tbody>${navieroRowsHtml || "<tr><td colspan='37'>Sin registros navieros.</td></tr>"}</tbody>
+          </table>
+        </div>
       </div>
-      <table id="tablaReporteNaviero">
-        <thead>
-          <tr>
-            <th>Turno</th><th>Fecha y Hora del turno</th><th>Patio</th><th>Contenedor</th><th>Naviera</th><th>Codigo RFS</th>
-            <th>Fecha de Registro DMS</th><th>Fecha de Ingreso</th><th>Dias de Estadia</th><th>Fecha de Salida</th><th>Booking</th>
-            <th>Cliente</th><th>Inspector</th><th>Operacion</th><th>Nombre del Chofer</th><th>Placa del Vehiculo</th>
-            <th>Fecha Despacho</th><th>Despachador</th><th>Buque / Nave</th><th>Viaje</th><th>EDI Enviado</th>
-            <th>Fecha Envio EDI</th><th>Motivo In / Out</th><th>Sellos</th><th>EIR Referencial</th>
-            <th>Fecha Ingreso Porteria</th>
-            <th>Ventolera</th><th>Ventolera 1</th><th>Ventolera 2</th><th>Ventolera 3</th>
-            <th>Plastico</th><th>Kit de seguridad</th><th>Cable</th><th>Metal</th>
-            <th># Caja</th><th>Sello Nuevo</th><th>Sello Devuelto</th>
-          </tr>
-        </thead>
-        <tbody>${navieroRowsHtml || "<tr><td colspan='37'>Sin registros navieros.</td></tr>"}</tbody>
-      </table>
-    </section>
+    </div>
   `;
 
   const screenContent =
@@ -2605,15 +4343,36 @@ function render(): void {
 
   root.innerHTML = `
     <div class="layout ${isMenuCollapsed ? "menu-collapsed" : ""}">
+      <header class="rfs-topbar" role="banner">
+        <span class="rfs-topbar-brand">
+          <span class="rfs-topbar-flag" aria-hidden="true"></span>
+          <span class="rfs-topbar-title">EC RFS - DMS Ecuador</span>
+        </span>
+        <button class="rfs-topbar-tab" id="toggleMenu" type="button" aria-haspopup="menu" aria-expanded="${!isMenuCollapsed}">
+          <span class="rfs-topbar-tab-icon" aria-hidden="true">☰</span>
+          <span>Menú</span>
+        </button>
+        <span class="rfs-topbar-tab rfs-topbar-tab-static">
+          <span class="rfs-topbar-tab-icon" aria-hidden="true">⚡</span>
+          <span>Ambiente: Producción</span>
+        </span>
+        <span class="rfs-topbar-spacer" aria-hidden="true"></span>
+        <button class="rfs-topbar-link" type="button">
+          <span class="rfs-topbar-link-icon" aria-hidden="true">📺</span>
+          <span>Monitor Servicios</span>
+        </button>
+        <button class="rfs-topbar-user" type="button" aria-haspopup="menu">
+          <span class="rfs-topbar-user-avatar" aria-hidden="true">👤</span>
+          <span class="rfs-topbar-user-text">Bienvenido, <strong>apptelink</strong></span>
+          <span class="rfs-topbar-user-caret" aria-hidden="true">▾</span>
+        </button>
+      </header>
       <aside class="sidebar ${isMenuCollapsed ? "hidden" : ""}">
         <input id="menuSearch" placeholder="Buscar por ID o nombre..." />
         <h3>Sellos / Precintos</h3>
         <ul id="menuList">${menuItems}</ul>
       </aside>
       <main class="content">
-        <div class="content-topbar">
-          <button class="btn secondary" id="toggleMenu">${isMenuCollapsed ? "Mostrar Menú" : "Ocultar Menú"}</button>
-        </div>
         ${screenContent}
       </main>
     </div>
@@ -2637,10 +4396,10 @@ function render(): void {
           <thead>
             <tr>
               <th>NAVIERA</th><th>DEPOSITO</th><th>TIPO DE SELLO</th><th>LOTE</th>
-              <th>SERIE DESDE</th><th>SERIE HASTA</th><th>TEXTO POSTERIOR SECUENCIA</th><th># CAJA</th><th>Accion</th>
+              <th>SERIE DESDE</th><th>SERIE HASTA</th><th>TEXTO POSTERIOR SECUENCIA</th><th>CANTIDAD DE SELLOS</th><th># CAJA</th><th>Accion</th>
             </tr>
           </thead>
-          <tbody>${previewTable || "<tr><td colspan='9'>No hay datos en el Excel.</td></tr>"}</tbody>
+          <tbody>${previewTable || "<tr><td colspan='10'>No hay datos en el Excel.</td></tr>"}</tbody>
         </table>
       </div>
       <div class="modal-actions">
@@ -2706,6 +4465,18 @@ function render(): void {
             ${patioTransferOptions.map((p) => `<option value="${p}">${p}</option>`).join("")}
           </select>
         </label>
+        <label>Enviado por
+          <select id="warehouseEnviadoPor">
+            <option value="">Seleccione...</option>
+            ${dispatchedToUsers.map((u) => `<option value="${u}">${u}</option>`).join("")}
+          </select>
+        </label>
+        <label>Solicitado por
+          <select id="warehouseSolicitadoPor">
+            <option value="">Seleccione...</option>
+            ${requestedByUsers.map((u) => `<option value="${u}">${u}</option>`).join("")}
+          </select>
+        </label>
       </div>
       <div class="modal-actions">
         <button class="btn ghost" id="closeWarehouse">Cancelar</button>
@@ -2715,6 +4486,17 @@ function render(): void {
 
     <dialog id="manualRegisterDialog">
       <h2>Registrar Sello/Precinto Individual</h2>
+      <div class="manual-filter-row">
+        <input id="manualFiltroCodigo" placeholder="Buscar sello existente por codigo" />
+        <select id="manualFiltroNaviera">
+          <option value="">Naviera (filtro)</option>
+          ${navierasManual.map((n) => `<option value="${n}">${n}</option>`).join("")}
+        </select>
+        <select id="manualFiltroTipoSello">
+          <option value="">Tipo de Sello (filtro)</option>
+          ${sealTypes.map((t) => `<option value="${t}">${t}</option>`).join("")}
+        </select>
+      </div>
       <div class="dispatch-grid">
         <label>Naviera
           <select id="manualNaviera">
@@ -2748,11 +4530,10 @@ function render(): void {
     </dialog>
 
     <dialog id="devolucionRechazoDialog" class="dispatch-dialog devolucion-wizard-dialog">
-      <h2>Registrar devolución, rechazo o rep. interna</h2>
+      <h2>Registrar devolución o rechazo</h2>
       <div class="devolucion-tipo-btns">
         <button type="button" class="btn ${devolucionTipoMov === "RECHAZO" ? "secondary" : ""}" id="devPickRechazo">Rechazo</button>
         <button type="button" class="btn ${devolucionTipoMov === "DEVOLUCION" ? "secondary" : ""}" id="devPickDevolucion">Devolución</button>
-        <button type="button" class="btn ${devolucionTipoMov === "REP_INTERNA" ? "secondary" : ""}" id="devPickRepInterna">Rep. interna</button>
       </div>
       <p class="devolucion-hint">${devolucionTipoMov ? "" : "Seleccione el tipo de movimiento para habilitar el formulario."}</p>
       <input type="hidden" id="devTipoMovHidden" value="${devolucionTipoMov}" />
@@ -2764,210 +4545,151 @@ function render(): void {
       <input type="hidden" id="devRechazoSelloNuevoCodigoHidden" value="" />
 
       <fieldset id="devFormFieldset" class="devolucion-fieldset" ${devolucionTipoMov ? "" : "disabled"}>
-        <div id="devRepIntEstadoBlock" hidden>
-          <div class="devolucion-regresa-inline devolucion-regresa-inline--block" style="margin-bottom:10px">
-            <span class="devolucion-inline-label">Estado</span>
-            <div class="devolucion-tipo-btns devolucion-tipo-btns--inline">
-              <button type="button" class="btn secondary" data-dev-repint="CERRADO">Cerrado</button>
-              <button type="button" class="btn" data-dev-repint="ABIERTO">Abierto</button>
+        <div id="devBloqueContenedorNaviero" class="devolucion-reporte-stock-row" hidden>
+          <div class="dispatch-grid" style="margin-top:10px">
+            <label class="devolucion-field-full">Contenedor (búsqueda — reporte naviero / stock)
+              <input id="devContenedor" class="devolucion-select-wide" list="devContenedorList" autocomplete="off" placeholder="Escriba o seleccione un contenedor..." />
+              <datalist id="devContenedorList">${contenedorNavieroSelectOptionsHtml}</datalist>
+            </label>
+            <div class="devolucion-naviera-cliente">
+              <label>Naviera (auto)<input id="devNaviera" class="devolucion-field-auto" readonly /></label>
+              <label>Cliente (auto)<input id="devCliente" class="devolucion-field-auto" readonly /></label>
+              <label>Booking (auto)<input id="devBooking" class="devolucion-field-auto" readonly /></label>
             </div>
           </div>
-        </div>
-        <div id="devBloqueContenedorNaviero" class="dispatch-grid" style="margin-top:10px" hidden>
-          <label class="devolucion-field-full">Contenedor (reporte naviero / stock)
-            <select id="devContenedor" class="devolucion-select-wide">
-              <option value="">Seleccione contenedor...</option>
-              ${contenedorNavieroSelectOptionsHtml}
-            </select>
-          </label>
-          <div class="devolucion-naviera-cliente">
-            <label>Naviera (auto)<input id="devNaviera" readonly /></label>
-            <label>Cliente (auto)<input id="devCliente" readonly /></label>
-            <label>Booking (auto)<input id="devBooking" readonly /></label>
-          </div>
-          <label class="devolucion-field-full">Sello (auto — último registro naviero)
-            <input id="devSelloUsado" type="text" readonly placeholder="Seleccione contenedor" />
-          </label>
+          <input type="hidden" id="devSelloUsado" value="" />
+          <section class="card" style="margin-top:10px;padding:10px">
+            <h4 style="margin:0 0 8px;font-size:14px">Sellos registrados (desde stock por contenedor)</h4>
+            <div class="table-wrap">
+              <table class="rep-int-table dev-sellos-table">
+                <thead>
+                  <tr>
+                    <th>Tipo de sello</th>
+                    <th>Código de sello</th>
+                    <th>Sello devuelto</th>
+                    <th>Estatus de sello</th>
+                    <th>Cliente se lo llevó</th>
+                    <th>Foto evidencia</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>${htmlDevSellosRegistradosRows()}</tbody>
+              </table>
+            </div>
+            <button type="button" class="btn secondary small" id="devAddSelloRegistrado">+ Agregar más sellos registrados</button>
+          </section>
         </div>
 
         <div id="devSecDevolucion" hidden>
-          <p class="devolucion-hint">ONE: kit de seguridad; SEABOARD: cable según reporte naviero.</p>
-          <div class="devolucion-regresa-inline devolucion-regresa-inline--block">
-            <span class="devolucion-inline-label">Regresa el sello</span>
-            <div class="devolucion-tipo-btns devolucion-tipo-btns--inline">
-              <button type="button" class="btn secondary" data-dev-regresa="SI">SI</button>
-              <button type="button" class="btn" data-dev-regresa="NO">NO</button>
+          <div class="dev-panel dev-panel--operacion">
+            <h3 class="dev-panel-title">Devolución</h3>
+            <p class="devolucion-hint">ONE: kit de seguridad; SEABOARD: cable según reporte naviero.</p>
+            <div class="dispatch-grid" style="margin-top:10px">
+              <label>Motivo
+                <select id="devMotivoDevolucion"><option value="">Seleccione...</option>${catalogMotivoOptionsHtml}</select>
+              </label>
+              <label>Usuario que registra
+                <select id="devUsuarioDevolucion"><option value="">Seleccione...</option>${catalogUsuarioRegistraHtml}</select>
+              </label>
             </div>
-            <input type="hidden" id="devRegresaFisico" value="SI" />
-          </div>
-          <div id="devWrapEstatusFisico" class="dispatch-grid">
-            <label class="devolucion-field-full">Estatus del sello devuelto
-              <select id="devEstatus">
-                <option value="">Seleccione...</option>
-                <option value="OPERATIVO">Operativo</option>
-                <option value="DAÑADO">Dañado</option>
-              </select>
+            <label class="devolucion-field-full" style="display:block;margin-top:10px">Observaciones
+              <textarea id="devObservacionesDevolucion" rows="2" placeholder="Observaciones"></textarea>
             </label>
-          </div>
-          <div id="devWrapMissingSolo" class="devolucion-missing-row" hidden>
-            <label class="devolucion-field-full">Missing (sin entrega física)
-              <input type="text" class="dev-missing-readonly" value="Missing" disabled readonly />
-            </label>
-          </div>
-          <div class="dispatch-grid" style="margin-top:10px">
-            <label class="devolucion-field-full">Motivo
-              <select id="devMotivoDevolucion">
-                <option value="">Seleccione...</option>
-                ${catalogMotivoOptionsHtml}
-              </select>
-            </label>
-          </div>
-          <div class="dev-usuario-inspector-row">
-            <label>Usuario que registra
-              <select id="devUsuarioDevolucion">
-                <option value="">Seleccione...</option>
-                ${catalogUsuarioRegistraHtml}
-              </select>
-            </label>
-            <div class="dev-insp-side">
-              <span class="devolucion-inline-label">Inspector interno</span>
-              <div class="devolucion-tipo-btns devolucion-tipo-btns--inline">
-                <button type="button" class="btn" data-dev-insp-int="SI">SI</button>
-                <button type="button" class="btn secondary" data-dev-insp-int="NO">NO</button>
-              </div>
-              <div id="devWrapInspectorInternoNombre" hidden>
-                <label class="devolucion-field-full" style="margin-top:6px">Inspector (catálogo)
-                  <select id="devInspectorInternoNombre">
-                    <option value="">Seleccione...</option>
-                    ${catalogInspectorInternoHtml}
-                  </select>
-                </label>
-              </div>
-              <div id="devWrapInspectorNombreManual">
-                <label class="devolucion-field-full" style="margin-top:6px">Nombre del inspector
-                  <textarea id="devInspectorNombreManual" rows="2" placeholder="Escriba el nombre o contacto del inspector"></textarea>
-                </label>
-              </div>
+            <div class="dispatch-grid" style="margin-top:10px">
+              <label>Usuario que reporta sello dañado
+                <select id="devRolReporteDanadoDev">
+                  <option value="">Seleccione...</option>
+                  <option value="INSPECTOR_INTERNO">Inspector Interno</option>
+                  <option value="INSPECTOR_EXTERNO">Inspector Externo</option>
+                  <option value="CHOFER">Chofer</option>
+                </select>
+              </label>
+              <label>Nombre del usuario
+                <input id="devNombreReporteDanadoDev" type="text" placeholder="Escriba el nombre" />
+              </label>
             </div>
           </div>
-          <div class="dispatch-grid">
-            <label id="devLabelFotoDevuelto">
-              <span id="devLabelFotoDevueltoText">Evidencia — sello devuelto</span>
-              <input id="devFotoDevuelto" type="file" accept="image/*" />
+          <section class="card dev-panel dev-panel--reposicion" style="margin-top:10px;padding:10px">
+            <h4 class="dev-subsection-title">Reposición (nuevo ciclo de exportación)</h4>
+            <p class="devolucion-hint dev-panel-hint">Los sellos devueltos se registran arriba en el contenedor. Aquí solo precintos LIBRE para la nueva salida.</p>
+            <label class="inline" style="display:block;margin-bottom:8px">
+              <input type="checkbox" id="devDevNoAplicaRepo" ${devDevNoAplicaRepo ? "checked" : ""} /> No aplica reposición
             </label>
-          </div>
-          <label class="devolucion-field-full">Observaciones
-            <textarea id="devObservacionesDevolucion" rows="2" placeholder="Observaciones"></textarea>
-          </label>
-          <div id="devWrapReposicionToggle" class="dispatch-grid" hidden>
-            <div class="devolucion-regresa-inline devolucion-regresa-inline--block">
-              <span class="devolucion-inline-label">Reposición</span>
-              <div class="devolucion-tipo-btns devolucion-tipo-btns--inline">
-                <button type="button" class="btn" data-dev-reposicion="SI">SI</button>
-                <button type="button" class="btn secondary" data-dev-reposicion="NO">NO</button>
-              </div>
-              <input type="hidden" id="devReposicion" value="NO" />
-            </div>
-          </div>
-          <div id="devWrapTurnoExport" class="dispatch-grid" hidden>
-            <label class="devolucion-field-full">Turno (ingreso de exportación)
-              <select id="devTurnoExport"><option value="">Seleccione turno...</option></select>
-            </label>
-          </div>
-          <div id="devWrapReposicionDependiente" hidden>
-            <p class="devolucion-hint" style="margin-top:10px">Sello nuevo (reemplazo)</p>
-            <div class="dispatch-grid">
-              <label>Tipo sello (nuevo)
-                <select id="devTipoSello">
-                  <option value="">Seleccione tipo...</option>
-                  ${tipoSelloDevolucionOptionsHtml}
+            <div class="dispatch-grid dev-repos-grid">
+              <label>Turno (tabla ingreso)
+                <select id="devDevTurnoRepos" ${devDevNoAplicaRepo ? "disabled" : ""}>
+                  <option value="">Seleccione turno...</option>
+                  ${Array.from(new Set(exportIngresoRows.map((r) => r.turno).filter(Boolean)))
+                    .map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`)
+                    .join("")}
                 </select>
               </label>
             </div>
-            <div class="dispatch-grid">
-              <div id="devNuevoManualWrap">
-                <label>Sello nuevo (stock LIBRE)
-                  <div class="export-sello-wrap">
-                    <input id="devSelloNuevoManual" type="text" autocomplete="off" placeholder="Buscar código..." />
-                    <ul id="devSelloNuevoManualSuggest" class="export-sello-suggest" hidden></ul>
-                  </div>
-                </label>
-              </div>
-              <div id="devNuevoRandomWrap" hidden>
-                <label>Sello nuevo (aleatorio)<input id="devSelloNuevoCodigo" readonly /></label>
-                <label class="inline-btns"><span>&nbsp;</span>
-                  <button type="button" class="btn small" id="devRegenerarNuevo" title="Hasta 3 veces">Reasignar</button>
-                </label>
-              </div>
+            <h4 class="dev-subsection-title dev-subsection-title--table">Sellos para nueva exportación</h4>
+            <p class="devolucion-hint" style="margin-top:0">Solo códigos en stock LIBRE. No reutilice códigos de la tabla de sellos devueltos.</p>
+            <div class="table-wrap">
+              <table class="rep-int-table dev-sellos-table">
+                <thead><tr><th>Tipo de sello</th><th>Código de sello (nuevo)</th><th>Foto (opcional)</th><th></th></tr></thead>
+                <tbody>${htmlDevSellosNuevosRows()}</tbody>
+              </table>
             </div>
-          </div>
-          <div class="dispatch-grid">
-            <label id="devFotoEnviadoWrap"><span id="devLabelFotoEnviadoText">Evidencia — sello nuevo</span>
-              <input id="devFotoEnviado" type="file" accept="image/*" />
-            </label>
-          </div>
+            <button type="button" class="btn secondary small" id="devAddSelloNuevo" ${devDevNoAplicaRepo ? "disabled" : ""}>+ Agregar sello</button>
+          </section>
           <p id="devMsgNoDevuelto" class="devolucion-hint" hidden>Si no regresa el sello: Missing y stock ROTO hasta regularización.</p>
         </div>
 
         <div id="devSecRechazo" hidden>
-          <div class="dispatch-grid" style="margin-top:10px">
-            <label>Motivo
-              <select id="devMotivoRechazo">
-                <option value="">Seleccione...</option>
-                ${catalogMotivoOptionsHtml}
-              </select>
+          <div class="dev-panel dev-panel--operacion">
+            <h3 class="dev-panel-title">Rechazo</h3>
+            <div class="dispatch-grid" style="margin-top:10px">
+              <label>Motivo
+                <select id="devMotivoRechazo"><option value="">Seleccione...</option>${catalogMotivoOptionsHtml}</select>
+              </label>
+              <label>Usuario que registra
+                <select id="devUsuarioRechazo"><option value="">Seleccione...</option>${catalogUsuarioRegistraHtml}</select>
+              </label>
+            </div>
+            <label class="devolucion-field-full" style="display:block;margin-top:10px">Observaciones
+              <textarea id="devObservacionesRechazo" rows="2" placeholder="Observaciones"></textarea>
             </label>
-            <label>Usuario que registra
-              <select id="devUsuarioRechazo">
-                <option value="">Seleccione...</option>
-                ${catalogUsuarioRegistraHtml}
-              </select>
-            </label>
-          </div>
-          <div class="devolucion-regresa-inline devolucion-regresa-inline--block" style="margin-top:10px">
-            <span class="devolucion-inline-label">¿Requiere reposición?</span>
-            <div class="devolucion-tipo-btns devolucion-tipo-btns--inline">
-              <button type="button" class="btn" data-dev-rechazo-repos="SI">SI</button>
-              <button type="button" class="btn secondary" data-dev-rechazo-repos="NO">NO</button>
+            <div class="dispatch-grid" style="margin-top:10px">
+              <label>Usuario que reporta sello dañado
+                <select id="devRolReporteDanadoRech">
+                  <option value="">Seleccione...</option>
+                  <option value="INSPECTOR_INTERNO">Inspector Interno</option>
+                  <option value="INSPECTOR_EXTERNO">Inspector Externo</option>
+                  <option value="CHOFER">Chofer</option>
+                </select>
+              </label>
+              <label>Nombre del usuario
+                <input id="devNombreReporteDanadoRech" type="text" placeholder="Escriba el nombre" />
+              </label>
             </div>
           </div>
-          <div id="devRechazoReposDependiente" class="dispatch-grid" hidden>
-            <label class="devolucion-field-full">Booking (exportación)
-              <select id="devRechazoBooking" class="devolucion-select-wide">
-                <option value="">Seleccione booking...</option>
-                ${rechazoBookingOptionsHtml}
-              </select>
+          <section class="card dev-panel dev-panel--reposicion" style="margin-top:10px;padding:10px">
+            <h4 class="dev-subsection-title">Reposición (nuevo ciclo de exportación)</h4>
+            <p class="devolucion-hint dev-panel-hint">Los sellos del contenedor se gestionan arriba. Aquí solo precintos LIBRE para la nueva salida.</p>
+            <label class="inline" style="display:block;margin-bottom:8px">
+              <input type="checkbox" id="devRechazoNoAplicaRepo" ${devRechazoNoAplicaRepo ? "checked" : ""} /> No aplica reposición
             </label>
-            <label>Sello nuevo (automático)
-              <input id="devRechazoSelloNuevoDisplay" type="text" readonly placeholder="Elija booking" />
-            </label>
-            <label>Evidencia sello nuevo
-              <input id="devFotoRechazoNuevo" type="file" accept="image/*" />
-            </label>
-          </div>
-        </div>
-
-        <div id="devSecRepInterna" hidden>
-          <div class="dispatch-grid">
-            <label>Motivo
-              <select id="devMotivoRepInterna">
-                <option value="">Seleccione...</option>
-                ${catalogMotivoOptionsHtml}
-              </select>
-            </label>
-            <label>Usuario que registra
-              <select id="devUsuarioRepInterna">
-                <option value="">Seleccione...</option>
-                ${catalogUsuarioRegistraHtml}
-              </select>
-            </label>
-          </div>
-          <label class="devolucion-field-full">Observaciones
-            <textarea id="devObsRepInterna" rows="2" placeholder="Observaciones"></textarea>
-          </label>
-          <label>Evidencia
-            <input id="devFotoRepInterna" type="file" accept="image/*" />
-          </label>
+            <div class="dispatch-grid dev-repos-grid">
+              <label>Booking (tabla ingreso)
+                <select id="devRechazoBookingRepos" ${devRechazoNoAplicaRepo ? "disabled" : ""}>
+                  <option value="">Seleccione booking...</option>
+                  ${rechazoBookingOptionsHtml}
+                </select>
+              </label>
+            </div>
+            <h4 class="dev-subsection-title dev-subsection-title--table">Sellos para nueva exportación</h4>
+            <p class="devolucion-hint" style="margin-top:0">Solo códigos en stock LIBRE. No reutilice códigos de la tabla de sellos del contenedor.</p>
+            <div class="table-wrap">
+              <table class="rep-int-table dev-sellos-table">
+                <thead><tr><th>Tipo de sello</th><th>Código de sello (nuevo)</th><th>Foto (opcional)</th><th></th></tr></thead>
+                <tbody>${htmlDevSellosNuevosRows()}</tbody>
+              </table>
+            </div>
+            <button type="button" class="btn secondary small" id="devAddSelloNuevoRechazo" ${devRechazoNoAplicaRepo ? "disabled" : ""}>+ Agregar sello</button>
+          </section>
         </div>
       </fieldset>
 
@@ -2975,6 +4697,105 @@ function render(): void {
         <button type="button" class="btn ghost" id="closeDevolucionDialog">Cerrar</button>
         <button type="button" class="btn ghost" id="cancelDevolucionForm">Cancelar</button>
         <button type="button" class="btn success" id="confirmDevolucionRechazo">Guardar</button>
+      </div>
+    </dialog>
+
+    <dialog id="devolucionImpactConfirmDialog" class="dispatch-dialog devolucion-confirm-dialog">
+      <h3 class="dev-confirm-title">Confirmar registro</h3>
+      <p class="devolucion-confirm-msg">¿Desea registrar esta operación? Esto impactará el inventario de sellos.</p>
+      <div class="modal-actions">
+        <button type="button" class="btn muted" id="devolucionImpactConfirmNo">Cancelar</button>
+        <button type="button" class="btn success" id="devolucionImpactConfirmYes">Sí, continuar</button>
+      </div>
+    </dialog>
+
+    <dialog id="repInternaDialog" class="dispatch-dialog devolucion-wizard-dialog">
+      <h2>Registrar Rep. Interna</h2>
+      <div class="devolucion-tipo-btns">
+        <button type="button" class="btn ${repInternaSubtipoSel === "INTERNO" ? "secondary" : ""}" id="repIntPickInterno">Interno</button>
+        <button type="button" class="btn ${repInternaSubtipoSel === "ASISTENCIA" ? "secondary" : ""}" id="repIntPickAsistencia">Asistencia</button>
+      </div>
+      <p class="devolucion-hint">${repInternaSubtipoSel ? `Sub-tipo: ${repInternaSubtipoSel === "ASISTENCIA" ? "Asistencia" : "Interno"}.` : "Seleccione el sub-tipo (Interno / Asistencia) para habilitar el formulario."}</p>
+      <fieldset class="devolucion-fieldset" ${repInternaSubtipoSel ? "" : "disabled"}>
+        <div id="repIntSecRepInterna">
+          <section class="card rep-int-section">
+            <p class="devolucion-hint">Seleccione el turno desde la cola de ingreso de exportación; los sellos registrados se cargan automáticamente. Use "MANUAL" para registrar un cliente sin turno.</p>
+            <div class="dispatch-grid rep-int-ingreso-grid" style="margin-top:10px">
+              <label>Turno (ingreso exportación)
+                <input id="repIntTurnoSel" list="repIntTurnoList" autocomplete="off" placeholder="Escriba turno o MANUAL" value="${escapeHtml(repIntTurnoSel)}" />
+                <datalist id="repIntTurnoList">
+                  <option value="MANUAL"></option>
+                  ${Array.from(new Set(exportIngresoRows.map((r) => r.turno).filter(Boolean)))
+                    .map((t) => `<option value="${escapeHtml(t)}"></option>`)
+                    .join("")}
+                </datalist>
+              </label>
+              <label ${repIntIsManual ? "" : "hidden"} id="repIntClienteManualWrap">Cliente (manual)
+                <select id="repIntClienteManualSel">
+                  <option value="">Seleccione cliente...</option>
+                  ${[...new Set(exportIngresoRows.map((r) => r.cliente).filter(Boolean))]
+                    .map((c) => `<option value="${escapeHtml(c)}" ${repIntClienteManualSel === c ? "selected" : ""}>${escapeHtml(c)}</option>`)
+                    .join("")}
+                </select>
+              </label>
+              <label ${repIntIsManual ? "hidden" : ""} id="repIntClienteAutoWrap">Cliente (auto)
+                <input readonly value="${escapeHtml(repIntIngRow?.cliente ?? "")}" />
+              </label>
+              <label>Naviera (auto)<input readonly value="${escapeHtml(repIntIngRow?.naviera ?? "")}" /></label>
+              <label>Booking (auto)<input readonly value="${escapeHtml(repIntIngRow?.booking ?? "")}" /></label>
+            </div>
+          </section>
+          <section class="card" style="margin-top:10px;padding:10px">
+            <h4 style="margin:0 0 8px;font-size:14px">Sellos registrados</h4>
+            <div class="table-wrap">
+              <table class="rep-int-table dev-sellos-table">
+                <thead>
+                  <tr>
+                    <th>Tipo de sello</th>
+                    <th>Código de sello</th>
+                    <th>Sello dañado</th>
+                    <th>Foto</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>${htmlRepIntSellosRegistradosRows()}</tbody>
+              </table>
+            </div>
+            <button type="button" class="btn secondary small" id="repIntAddSelloRegistrado">+ Agregar más sellos</button>
+          </section>
+          <section class="card" style="margin-top:10px;padding:10px">
+            <h4 style="margin:0 0 8px;font-size:14px">Sellos nuevos</h4>
+            <div class="table-wrap">
+              <table class="rep-int-table dev-sellos-table">
+                <thead>
+                  <tr>
+                    <th>Tipo de sello</th>
+                    <th>Código de sello (LIBRE manual)</th>
+                    <th>Foto de sello nuevo</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>${htmlRepIntSellosNuevosRows()}</tbody>
+              </table>
+            </div>
+            <button type="button" class="btn secondary small" id="repIntAddSelloNuevo">+ Agregar más sellos</button>
+          </section>
+          <div class="dispatch-grid rep-int-footer-grid" style="margin-top:12px">
+            <label class="devolucion-field-full">Observación
+              <textarea id="repIntObs" rows="2" placeholder="Observaciones"></textarea>
+            </label>
+            <label class="devolucion-field-full">Usuario que registra
+              <select id="repIntUsuario">
+                <option value="">Seleccione...</option>
+                ${catalogUsuarioRegistraHtml}
+              </select>
+            </label>
+          </div>
+        </div>
+      </fieldset>
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" id="cancelRepInternaForm">Cancelar</button>
+        <button type="button" class="btn success" id="confirmRepInterna">Guardar</button>
       </div>
     </dialog>
 
@@ -3086,6 +4907,91 @@ function syncDispatchRowWithLot(row: DispatchFormRow): void {
   row.secuenciaFinal = String(lot.secuenciaFinal);
 }
 
+function rfsRefreshShowEntries(tableId: string, selectId: string): void {
+  const sel = document.querySelector<HTMLSelectElement>(`#${selectId}`);
+  const n = parseInt(sel?.value || "0", 10) || 0;
+  const table = document.querySelector<HTMLTableElement>(`#${tableId}`);
+  if (!table) return;
+  let shown = 0;
+  table.querySelectorAll<HTMLTableRowElement>("tbody > tr").forEach((row) => {
+    delete row.dataset.rfsEntriesHidden;
+    if (row.dataset.rfsFilterHidden === "1" || row.dataset.rfsBuscadorHidden === "1") {
+      row.style.display = "none";
+      return;
+    }
+    if (n === 0 || shown < n) {
+      row.style.display = "";
+      shown += 1;
+    } else {
+      row.style.display = "none";
+      row.dataset.rfsEntriesHidden = "1";
+    }
+  });
+}
+
+/** Conecta el selector "Show N entries" con una tabla. */
+function rfsWireShowEntries(selectId: string, tableId: string): void {
+  const sel = document.querySelector<HTMLSelectElement>(`#${selectId}`);
+  const apply = (): void => rfsRefreshShowEntries(tableId, selectId);
+  sel?.addEventListener("change", apply);
+  apply();
+}
+
+/**
+ * Conecta el panel BUSCADORES (input + radios + botón) con una tabla.
+ * El value del radio puede ser un índice de columna ("3") o varios separados por "|" ("10|13").
+ */
+function rfsWireBuscador(
+  termInputId: string,
+  radioName: string,
+  buttonId: string,
+  tableId: string,
+  showEntriesSelectId?: string
+): void {
+  const input = document.querySelector<HTMLInputElement>(`#${termInputId}`);
+  const apply = (): void => {
+    const term = (input?.value || "").trim().toLowerCase();
+    const checked = document.querySelector<HTMLInputElement>(`input[name="${radioName}"]:checked`);
+    const colSpec = checked?.value || "";
+    const cols = colSpec
+      .split("|")
+      .map((s) => parseInt(s, 10))
+      .filter((n) => !Number.isNaN(n));
+    const table = document.querySelector<HTMLTableElement>(`#${tableId}`);
+    if (!table) return;
+    table.querySelectorAll<HTMLTableRowElement>("tbody > tr").forEach((row) => {
+      if (!term) {
+        delete row.dataset.rfsBuscadorHidden;
+      } else {
+        const ok = cols.some((c) => {
+          const cellText = (row.cells[c]?.textContent || "").trim().toLowerCase();
+          return cellText.includes(term);
+        });
+        if (ok) delete row.dataset.rfsBuscadorHidden;
+        else row.dataset.rfsBuscadorHidden = "1";
+      }
+    });
+    if (showEntriesSelectId) rfsRefreshShowEntries(tableId, showEntriesSelectId);
+    else {
+      table.querySelectorAll<HTMLTableRowElement>("tbody > tr").forEach((row) => {
+        const hidden =
+          row.dataset.rfsFilterHidden === "1" || row.dataset.rfsBuscadorHidden === "1";
+        row.style.display = hidden ? "none" : "";
+      });
+    }
+  };
+  document.querySelector(`#${buttonId}`)?.addEventListener("click", apply);
+  input?.addEventListener("keydown", (ev) => {
+    if ((ev as KeyboardEvent).key === "Enter") {
+      ev.preventDefault();
+      apply();
+    }
+  });
+  input?.addEventListener("input", () => {
+    if (!input.value.trim()) apply();
+  });
+}
+
 function bindEvents(): void {
   document.querySelector("#toggleMenu")?.addEventListener("click", () => {
     isMenuCollapsed = !isMenuCollapsed;
@@ -3115,6 +5021,14 @@ function bindEvents(): void {
         if (target !== "carga") {
           isDispatchDialogOpen = false;
         }
+        if (target !== "exportacionIngreso" && target !== "exportacionSalida") {
+          closeExportEditSellosPanel();
+        } else if (
+          (target === "exportacionIngreso" && exportEditSellosContext?.source !== "ingreso") ||
+          (target === "exportacionSalida" && exportEditSellosContext?.source !== "salida")
+        ) {
+          closeExportEditSellosPanel();
+        }
         currentScreen = target as ScreenKey;
         filteredSealRows = [...sealStockRows];
         reportPage = 1;
@@ -3126,7 +5040,20 @@ function bindEvents(): void {
 
   document.querySelector("#exportCargaExcel")?.addEventListener("click", () => {
     const aoa: Array<Array<string | number | boolean>> = [
-      ["Fecha", "Estado", "Codigo de Lote", "Naviera", "Patio", "Tipo Sello", "Lote", "Serie Desde", "Serie Hasta", "Texto posterior", "#Caja", "Bodega"],
+      [
+        "Fecha",
+        "Estado",
+        "Codigo de Lote",
+        "Naviera",
+        "Patio",
+        "Tipo Sello",
+        "Lote",
+        "Serie Desde",
+        "Serie Hasta",
+        "Cantidad de Sellos",
+        "#Caja",
+        "Ubicacion (bodega o despacho)"
+      ],
       ...filteredLots.map((r) => [
         r.fechaRegistro,
         r.estado,
@@ -3135,15 +5062,59 @@ function bindEvents(): void {
         r.patio,
         r.tipoSello,
         r.lote,
-        r.secuenciaInicial,
-        r.secuenciaFinal,
-        r.textoPosterior || "",
+        serieDesdeConPosterior(r),
+        serieHastaConPosterior(r),
+        expandSerieRange(r.secuenciaInicial, r.secuenciaFinal).length,
         r.caja,
-        r.bodega
+        formatLotUbicacionDespacho(r)
       ])
     ];
     exportAoaToExcel(aoa, "reporte_carga_lotes.xlsx", "CargaLotes");
   });
+
+  if (currentScreen === "carga") {
+    rfsWireShowEntries("cargaShowEntries", "tablaCargaLotes");
+
+    document.querySelector<HTMLInputElement>("#searchCarga")?.addEventListener("input", (ev) => {
+      const term = ((ev.target as HTMLInputElement).value || "").trim().toLowerCase();
+      const table = document.querySelector<HTMLTableElement>("#tablaCargaLotes");
+      if (!table) return;
+      table.querySelectorAll<HTMLTableRowElement>("tbody > tr").forEach((row) => {
+        if (!term) {
+          delete row.dataset.rfsBuscadorHidden;
+          return;
+        }
+        const text = (row.textContent || "").toLowerCase();
+        if (text.includes(term)) delete row.dataset.rfsBuscadorHidden;
+        else row.dataset.rfsBuscadorHidden = "1";
+      });
+      rfsRefreshShowEntries("tablaCargaLotes", "cargaShowEntries");
+    });
+
+    document.querySelector("#copyCargaClipboard")?.addEventListener("click", async () => {
+      const table = document.querySelector<HTMLTableElement>("#tablaCargaLotes");
+      if (!table) return;
+      const lines: string[] = [];
+      const header = Array.from(table.querySelectorAll("thead th"))
+        .map((th) => (th.textContent || "").trim())
+        .join("\t");
+      lines.push(header);
+      table.querySelectorAll<HTMLTableRowElement>("tbody > tr").forEach((row) => {
+        if (row.style.display === "none") return;
+        lines.push(
+          Array.from(row.cells)
+            .map((td) => (td.textContent || "").trim())
+            .join("\t")
+        );
+      });
+      try {
+        await navigator.clipboard.writeText(lines.join("\n"));
+        alert("Tabla copiada al portapapeles.");
+      } catch {
+        alert("No se pudo copiar al portapapeles.");
+      }
+    });
+  }
   document.querySelector("#exportStockExcel")?.addEventListener("click", () => {
     const aoa: Array<Array<string | number | boolean>> = [
       [
@@ -3160,10 +5131,9 @@ function bindEvents(): void {
         "Contenedor",
         "Booking",
         "Fecha Despacho Contenedor",
-        "Dañado",
-        "Observacion Inhabilitacion",
         "Usuario Inhabilitacion",
-        "Comentarios"
+        "Observación/Comentarios",
+        "Estatus"
       ],
       ...filteredSealRows.map((r) => [
         r.naviera,
@@ -3179,10 +5149,9 @@ function bindEvents(): void {
         r.contenedor || "",
         r.booking || "",
         r.fechaDespachoContenedor || "",
-        r.danado,
-        r.observacionInhabilitacion || "",
         r.usuarioInhabilitacion || "",
-        r.comentarios || ""
+        [r.observacionInhabilitacion, r.comentarios].filter(Boolean).join(" | "),
+        deriveSealEstatus(r)
       ])
     ];
     exportAoaToExcel(aoa, "reporte_stock_sellos.xlsx", "StockSellos");
@@ -3198,6 +5167,94 @@ function bindEvents(): void {
     exportTableByIdToExcel("tablaReporteNaviero", "reporte_naviero_sellos.xlsx", "Naviero");
   });
   if (currentScreen === "reporteDevolucion") {
+    const applyDevolucionSidebarFilters = (): void => {
+      const desde = (document.querySelector<HTMLInputElement>("#devFiltDesde")?.value || "").trim();
+      const hasta = (document.querySelector<HTMLInputElement>("#devFiltHasta")?.value || "").trim();
+      const naviera = (document.querySelector<HTMLSelectElement>("#devFiltNaviera")?.value || "").trim().toLowerCase();
+      const tipoSello = (document.querySelector<HTMLSelectElement>("#devFiltTipoSello")?.value || "").trim().toLowerCase();
+      const tipoMov = (document.querySelector<HTMLSelectElement>("#devFiltTipo")?.value || "").trim().toLowerCase();
+      const estatus = (document.querySelector<HTMLSelectElement>("#devFiltEstatus")?.value || "").trim().toLowerCase();
+      const missing = (document.querySelector<HTMLSelectElement>("#devFiltMissing")?.value || "").trim().toLowerCase();
+      const table = document.querySelector<HTMLTableElement>("#tablaReporteDevolucion");
+      if (!table) return;
+      table.querySelectorAll<HTMLTableRowElement>("tbody > tr").forEach((row) => {
+        const fechaIns = (row.cells[2]?.textContent || "").trim();
+        const navieraCell = (row.cells[3]?.textContent || "").trim().toLowerCase();
+        const tipoSelloCell = (row.cells[8]?.textContent || "").trim().toLowerCase();
+        const tipoMovCell = (row.cells[23]?.textContent || "").trim().toLowerCase();
+        const estatusCell = (row.cells[25]?.textContent || "").trim().toLowerCase();
+        const missingCell = (row.cells[26]?.textContent || "").trim().toLowerCase();
+        let ok = true;
+        if (desde && fechaIns && fechaIns !== "-" && fechaIns.slice(0, 10) < desde) ok = false;
+        if (hasta && fechaIns && fechaIns !== "-" && fechaIns.slice(0, 10) > hasta) ok = false;
+        if (naviera && !navieraCell.includes(naviera)) ok = false;
+        if (tipoSello && !tipoSelloCell.includes(tipoSello)) ok = false;
+        if (tipoMov && !tipoMovCell.includes(tipoMov)) ok = false;
+        if (estatus && estatusCell !== estatus) ok = false;
+        if (missing) {
+          const isMissingLike =
+            missingCell.includes("missing") || missingCell === "si";
+          const isCobro = missingCell.includes("cobro");
+          if (missing === "missing" && !isMissingLike) ok = false;
+          else if (missing.includes("cobro") && !isCobro) ok = false;
+        }
+        if (ok) delete row.dataset.rfsFilterHidden;
+        else row.dataset.rfsFilterHidden = "1";
+      });
+      rfsRefreshShowEntries("tablaReporteDevolucion", "devShowEntries");
+    };
+
+    document.querySelector("#applyDevolucionFilter")?.addEventListener("click", () => {
+      applyDevolucionSidebarFilters();
+    });
+
+    rfsWireBuscador("devBuscadorTermino", "devBuscadorPor", "devBuscadorBtn", "tablaReporteDevolucion", "devShowEntries");
+    rfsWireShowEntries("devShowEntries", "tablaReporteDevolucion");
+
+    document.querySelector<HTMLInputElement>("#searchDevolucion")?.addEventListener("input", (ev) => {
+      const term = ((ev.target as HTMLInputElement).value || "").trim().toLowerCase();
+      const table = document.querySelector<HTMLTableElement>("#tablaReporteDevolucion");
+      if (!table) return;
+      table.querySelectorAll<HTMLTableRowElement>("tbody > tr").forEach((row) => {
+        if (!term) {
+          delete row.dataset.rfsBuscadorHidden;
+          return;
+        }
+        const text = (row.textContent || "").toLowerCase();
+        if (text.includes(term)) delete row.dataset.rfsBuscadorHidden;
+        else row.dataset.rfsBuscadorHidden = "1";
+      });
+      rfsRefreshShowEntries("tablaReporteDevolucion", "devShowEntries");
+    });
+
+    document.querySelector("#copyDevolucionClipboard")?.addEventListener("click", async () => {
+      const table = document.querySelector<HTMLTableElement>("#tablaReporteDevolucion");
+      if (!table) return;
+      const lines: string[] = [];
+      const header = Array.from(table.querySelectorAll("thead th"))
+        .map((th) => (th.textContent || "").trim())
+        .join("\t");
+      lines.push(header);
+      table.querySelectorAll<HTMLTableRowElement>("tbody > tr").forEach((row) => {
+        if (row.style.display === "none") return;
+        lines.push(
+          Array.from(row.cells)
+            .map((td) => (td.textContent || "").trim())
+            .join("\t")
+        );
+      });
+      try {
+        await navigator.clipboard.writeText(lines.join("\n"));
+        alert("Tabla copiada al portapapeles.");
+      } catch {
+        alert("No se pudo copiar al portapapeles.");
+      }
+    });
+
+    document.querySelector("#generarDescargaDevolucion")?.addEventListener("click", () => {
+      exportTableByIdToExcel("tablaReporteDevolucion", "reporte_devolucion_rechazo.xlsx", "DevolucionRechazo");
+    });
+
     const paintDevolucionDetalle = (id: string): void => {
       const r = devolucionReportRows.find((x) => x.id === id);
       if (!r) return;
@@ -3213,14 +5270,42 @@ function bindEvents(): void {
       body.innerHTML = `
         <div class="devolucion-detalle-text">
           <p><strong>Fecha registro:</strong> ${esc(r.fechaRegistro)}</p>
+          <p><strong>Fecha inspección:</strong> ${esc(r.fechaInspeccion || r.fechaRegistro || "-")}</p>
           <p><strong>Contenedor:</strong> ${esc(r.contenedor)}</p>
           <p><strong>Fecha ingreso / salida:</strong> ${esc(r.fechaIngreso || "-")} / ${esc(r.fechaSalida || "-")}</p>
           <p><strong>Naviera:</strong> ${esc(r.naviera)} | <strong>Deposito:</strong> ${esc(r.deposito)}</p>
           <p><strong>Booking:</strong> ${esc(r.booking)} | <strong>Turno:</strong> ${esc(r.turno)} | <strong>Tipo contenedor:</strong> ${esc(r.tipoContenedor)}</p>
-          <p><strong>Tipo sello:</strong> ${esc(r.tipoSello)} | <strong>Tipo mov.:</strong> ${esc(r.tipoMovimiento)} | <strong>Escenario:</strong> ${esc(r.escenario)}</p>
+          <p><strong>Tipo sello:</strong> ${esc(r.tipoSello)} | <strong>Tipo mov.:</strong> ${esc(
+            r.tipoMovimiento === "RECHAZO"
+              ? "Rechazo"
+              : r.tipoMovimiento === "DEVOLUCION"
+                ? "Devolución"
+                : r.tipoMovimiento === "REP_INTERNA"
+                  ? r.repInternaSubtipo === "ASISTENCIA"
+                    ? "Asistencia"
+                    : "Interno"
+                  : r.tipoMovimiento
+          )} | <strong>Escenario:</strong> ${esc(r.escenario)}</p>
           <p><strong>Sello devuelto / nuevo:</strong> ${esc(r.selloDevuelto || "-")} / ${esc(r.selloNuevo)}</p>
           <p><strong>Caja devuelto / nuevo:</strong> ${esc(r.cajaSelloDevuelto || "-")} / ${esc(r.cajaSelloNuevo)}</p>
           <p><strong>Usuario:</strong> ${esc(r.usuarioIngreso)} | <strong>Inspector:</strong> ${esc(r.inspector)}</p>
+          <p><strong>Usuario reporta dañado:</strong> ${esc(
+            (() => {
+              const rol =
+                r.rolReporteDanado === "INSPECTOR_INTERNO"
+                  ? "Inspector Interno"
+                  : r.rolReporteDanado === "INSPECTOR_EXTERNO"
+                    ? "Inspector Externo"
+                    : r.rolReporteDanado === "CHOFER"
+                      ? "Chofer"
+                      : "";
+              const nombre = (r.nombreReporteDanado || "").trim();
+              if (rol && nombre) return `${rol} — ${nombre}`;
+              if (nombre) return nombre;
+              if (rol) return rol;
+              return "-";
+            })()
+          )}</p>
           <p><strong>Regresa fisico:</strong> ${r.regresaSelloFisico ? "SI" : "NO"} | <strong>Sin entrega:</strong> ${esc(
             r.estadoSinEntregaFisica === "MISSING"
               ? "Missing"
@@ -3337,6 +5422,85 @@ function bindEvents(): void {
   }
 
   if (currentScreen === "naviera") {
+    const applyNavieraSidebarFilters = (): void => {
+      const desde = (document.querySelector<HTMLInputElement>("#navFiltDesde")?.value || "").trim();
+      const hasta = (document.querySelector<HTMLInputElement>("#navFiltHasta")?.value || "").trim();
+      const patio = (document.querySelector<HTMLSelectElement>("#navFiltPatio")?.value || "").trim().toLowerCase();
+      const naviera = (document.querySelector<HTMLSelectElement>("#navFiltNaviera")?.value || "").trim().toLowerCase();
+      const operacion = (document.querySelector<HTMLSelectElement>("#navFiltOperacion")?.value || "").trim().toLowerCase();
+      const edi = (document.querySelector<HTMLSelectElement>("#navFiltEdi")?.value || "").trim().toUpperCase();
+      const table = document.querySelector<HTMLTableElement>("#tablaReporteNaviero");
+      if (!table) return;
+      table.querySelectorAll<HTMLTableRowElement>("tbody > tr").forEach((row) => {
+        const fechaIngreso = (row.cells[7]?.textContent || "").trim(); // Fecha de Ingreso
+        const patioCell = (row.cells[2]?.textContent || "").trim().toLowerCase();
+        const navieraCell = (row.cells[4]?.textContent || "").trim().toLowerCase();
+        const operacionCell = (row.cells[13]?.textContent || "").trim().toLowerCase();
+        const ediCell = (row.cells[20]?.textContent || "").trim().toUpperCase();
+        let ok = true;
+        if (desde && fechaIngreso && fechaIngreso < desde) ok = false;
+        if (hasta && fechaIngreso && fechaIngreso > hasta) ok = false;
+        if (patio && !patioCell.includes(patio)) ok = false;
+        if (naviera && !navieraCell.includes(naviera)) ok = false;
+        if (operacion && !operacionCell.includes(operacion)) ok = false;
+        if (edi && ediCell !== edi) ok = false;
+        if (ok) delete row.dataset.rfsFilterHidden;
+        else row.dataset.rfsFilterHidden = "1";
+      });
+      rfsRefreshShowEntries("tablaReporteNaviero", "navShowEntries");
+    };
+
+    document.querySelector("#applyNavieraFilter")?.addEventListener("click", () => {
+      applyNavieraSidebarFilters();
+    });
+
+    rfsWireBuscador("navBuscadorTermino", "navBuscadorPor", "navBuscadorBtn", "tablaReporteNaviero", "navShowEntries");
+    rfsWireShowEntries("navShowEntries", "tablaReporteNaviero");
+
+    document.querySelector<HTMLInputElement>("#searchNaviera")?.addEventListener("input", (ev) => {
+      const term = ((ev.target as HTMLInputElement).value || "").trim().toLowerCase();
+      const table = document.querySelector<HTMLTableElement>("#tablaReporteNaviero");
+      if (!table) return;
+      table.querySelectorAll<HTMLTableRowElement>("tbody > tr").forEach((row) => {
+        if (!term) {
+          delete row.dataset.rfsBuscadorHidden;
+          return;
+        }
+        const text = (row.textContent || "").toLowerCase();
+        if (text.includes(term)) delete row.dataset.rfsBuscadorHidden;
+        else row.dataset.rfsBuscadorHidden = "1";
+      });
+      rfsRefreshShowEntries("tablaReporteNaviero", "navShowEntries");
+    });
+
+    document.querySelector("#copyNavieroClipboard")?.addEventListener("click", async () => {
+      const table = document.querySelector<HTMLTableElement>("#tablaReporteNaviero");
+      if (!table) return;
+      const lines: string[] = [];
+      const header = Array.from(table.querySelectorAll("thead th"))
+        .map((th) => (th.textContent || "").trim())
+        .join("\t");
+      lines.push(header);
+      table.querySelectorAll<HTMLTableRowElement>("tbody > tr").forEach((row) => {
+        if (row.style.display === "none") return;
+        lines.push(
+          Array.from(row.cells)
+            .map((td) => (td.textContent || "").trim())
+            .join("\t")
+        );
+      });
+      try {
+        await navigator.clipboard.writeText(lines.join("\n"));
+        alert("Tabla copiada al portapapeles.");
+      } catch {
+        alert("No se pudo copiar al portapapeles.");
+      }
+    });
+
+    document.querySelector("#generarDescargaNaviero")?.addEventListener("click", () => {
+      exportTableByIdToExcel("tablaReporteNaviero", "reporte_naviero_sellos.xlsx", "Naviero");
+    });
+
     const openNavieroEdit = (id: string): void => {
       const row = navieroReportRows.find((x) => x.id === id);
       if (!row) return;
@@ -3393,6 +5557,56 @@ function bindEvents(): void {
   }
 
   if (currentScreen === "exportacionIngreso") {
+    rfsWireShowEntries("expIngShowEntries", "tablaExportIngresos");
+
+    document.querySelector<HTMLInputElement>("#searchExpIng")?.addEventListener("input", (ev) => {
+      const term = ((ev.target as HTMLInputElement).value || "").trim().toLowerCase();
+      const table = document.querySelector<HTMLTableElement>("#tablaExportIngresos");
+      if (!table) return;
+      table.querySelectorAll<HTMLTableRowElement>("tbody > tr").forEach((row) => {
+        if (!term) {
+          delete row.dataset.rfsBuscadorHidden;
+          return;
+        }
+        const text = (row.textContent || "").toLowerCase();
+        if (text.includes(term)) delete row.dataset.rfsBuscadorHidden;
+        else row.dataset.rfsBuscadorHidden = "1";
+      });
+      rfsRefreshShowEntries("tablaExportIngresos", "expIngShowEntries");
+    });
+
+    const copyExpIngTable = async (): Promise<void> => {
+      const table = document.querySelector<HTMLTableElement>("#tablaExportIngresos");
+      if (!table) return;
+      const lines: string[] = [];
+      lines.push(
+        Array.from(table.querySelectorAll("thead th"))
+          .map((th) => (th.textContent || "").trim())
+          .join("\t")
+      );
+      table.querySelectorAll<HTMLTableRowElement>("tbody > tr").forEach((row) => {
+        if (row.style.display === "none") return;
+        lines.push(
+          Array.from(row.cells)
+            .map((td) => (td.textContent || "").trim())
+            .join("\t")
+        );
+      });
+      try {
+        await navigator.clipboard.writeText(lines.join("\n"));
+        alert("Tabla copiada al portapapeles.");
+      } catch {
+        alert("No se pudo copiar al portapapeles.");
+      }
+    };
+
+    document.querySelector("#copyExpIngClipboard")?.addEventListener("click", () => {
+      void copyExpIngTable();
+    });
+    document.querySelector("#exportExpIngExcel")?.addEventListener("click", () => {
+      exportTableByIdToExcel("tablaExportIngresos", "ingresos_exportacion.xlsx", "IngresosExportacion");
+    });
+
     document.querySelector("#openExportTurnoDialog")?.addEventListener("click", () => {
       isExportTurnoDialogOpen = true;
       render();
@@ -3410,15 +5624,174 @@ function bindEvents(): void {
         render();
       });
     });
+    document.querySelectorAll<HTMLButtonElement>("button[data-export-edit-interno]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rowId = btn.dataset.exportEditInterno;
+        const source = btn.dataset.exportEditSource as ExportEditSellosSource | undefined;
+        if (!rowId || source !== "ingreso") return;
+        openExportEditSellosPanel("INTERNO", source, rowId);
+      });
+    });
+    document.querySelectorAll<HTMLButtonElement>("button[data-export-edit-asistencia]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rowId = btn.dataset.exportEditAsistencia;
+        const source = btn.dataset.exportEditSource as ExportEditSellosSource | undefined;
+        if (!rowId || source !== "ingreso") return;
+        openExportEditSellosPanel("ASISTENCIA", source, rowId);
+      });
+    });
+    document.querySelector("#cancelExportEditSellos")?.addEventListener("click", () => {
+      closeExportEditSellosPanel();
+      render();
+    });
+    document.querySelector("#confirmExportEditSellos")?.addEventListener("click", () => {
+      const usuario = (document.querySelector<HTMLSelectElement>("#exportEditUsuario")?.value || "").trim();
+      const obs = (document.querySelector<HTMLTextAreaElement>("#exportEditObs")?.value || "").trim();
+      if (!usuario) {
+        alert("Seleccione usuario que registra.");
+        return;
+      }
+      if (exportEditSellosContext) {
+        const ing = exportIngresoRows.find((r) => r.id === exportEditSellosContext!.rowId);
+        if (ing) {
+          stockSellosUsadosPorBookingContenedor(ing.booking, ing.contenedor)
+            .filter((s) => sealMatchesExportEditSubtipo(s, exportEditSellosSubtipo as ExportEditSellosSubtipo))
+            .forEach((s) => {
+              appendStockComment(
+                s,
+                `Edición exportación (${exportEditSellosSubtipo === "ASISTENCIA" ? "Asistencia" : "Interno"}) por ${usuario}.`
+              );
+              if (obs) appendStockComment(s, obs);
+            });
+        }
+      }
+      closeExportEditSellosPanel();
+      alert("SELLOS_ACTUALIZADOS");
+      render();
+    });
+    document.querySelectorAll<HTMLElement>("[data-export-edit-backdrop]").forEach((backdrop) => {
+      backdrop.addEventListener("click", (e) => {
+        if (e.target === backdrop) {
+          closeExportEditSellosPanel();
+          render();
+        }
+      });
+    });
   }
 
   if (currentScreen === "exportacionSalida") {
+    rfsWireShowEntries("expSalShowEntries", "tablaExportSalidas");
+
+    document.querySelector<HTMLInputElement>("#searchExpSal")?.addEventListener("input", (ev) => {
+      const term = ((ev.target as HTMLInputElement).value || "").trim().toLowerCase();
+      const table = document.querySelector<HTMLTableElement>("#tablaExportSalidas");
+      if (!table) return;
+      table.querySelectorAll<HTMLTableRowElement>("tbody > tr").forEach((row) => {
+        if (!term) {
+          delete row.dataset.rfsBuscadorHidden;
+          return;
+        }
+        const text = (row.textContent || "").toLowerCase();
+        if (text.includes(term)) delete row.dataset.rfsBuscadorHidden;
+        else row.dataset.rfsBuscadorHidden = "1";
+      });
+      rfsRefreshShowEntries("tablaExportSalidas", "expSalShowEntries");
+    });
+
+    const copyExpSalTable = async (): Promise<void> => {
+      const table = document.querySelector<HTMLTableElement>("#tablaExportSalidas");
+      if (!table) return;
+      const lines: string[] = [];
+      lines.push(
+        Array.from(table.querySelectorAll("thead th"))
+          .map((th) => (th.textContent || "").trim())
+          .join("\t")
+      );
+      table.querySelectorAll<HTMLTableRowElement>("tbody > tr").forEach((row) => {
+        if (row.style.display === "none") return;
+        lines.push(
+          Array.from(row.cells)
+            .map((td) => (td.textContent || "").trim())
+            .join("\t")
+        );
+      });
+      try {
+        await navigator.clipboard.writeText(lines.join("\n"));
+        alert("Tabla copiada al portapapeles.");
+      } catch {
+        alert("No se pudo copiar al portapapeles.");
+      }
+    };
+
+    document.querySelector("#copyExpSalClipboard")?.addEventListener("click", () => {
+      void copyExpSalTable();
+    });
+    document.querySelector("#exportExpSalExcel")?.addEventListener("click", () => {
+      exportTableByIdToExcel("tablaExportSalidas", "salidas_exportacion.xlsx", "SalidasExportacion");
+    });
+    document.querySelector("#generarDescargaExpSal")?.addEventListener("click", () => {
+      exportTableByIdToExcel("tablaExportSalidas", "salidas_exportacion.xlsx", "SalidasExportacion");
+    });
+
     document.querySelectorAll<HTMLButtonElement>("button[data-delete-export-salida]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const id = btn.dataset.deleteExportSalida;
         const ix = exportSalidaRows.findIndex((r) => r.id === id);
         if (ix >= 0) exportSalidaRows.splice(ix, 1);
         render();
+      });
+    });
+    document.querySelectorAll<HTMLButtonElement>("button[data-export-edit-interno]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rowId = btn.dataset.exportEditInterno;
+        const source = btn.dataset.exportEditSource as ExportEditSellosSource | undefined;
+        if (!rowId || source !== "salida") return;
+        openExportEditSellosPanel("INTERNO", source, rowId);
+      });
+    });
+    document.querySelectorAll<HTMLButtonElement>("button[data-export-edit-asistencia]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rowId = btn.dataset.exportEditAsistencia;
+        const source = btn.dataset.exportEditSource as ExportEditSellosSource | undefined;
+        if (!rowId || source !== "salida") return;
+        openExportEditSellosPanel("ASISTENCIA", source, rowId);
+      });
+    });
+    document.querySelector("#cancelExportEditSellos")?.addEventListener("click", () => {
+      closeExportEditSellosPanel();
+      render();
+    });
+    document.querySelector("#confirmExportEditSellos")?.addEventListener("click", () => {
+      const usuario = (document.querySelector<HTMLSelectElement>("#exportEditUsuario")?.value || "").trim();
+      const obs = (document.querySelector<HTMLTextAreaElement>("#exportEditObs")?.value || "").trim();
+      if (!usuario) {
+        alert("Seleccione usuario que registra.");
+        return;
+      }
+      if (exportEditSellosContext) {
+        const sal = exportSalidaRows.find((r) => r.id === exportEditSellosContext!.rowId);
+        if (sal) {
+          stockSellosUsadosPorBookingContenedor(sal.booking, sal.contenedor)
+            .filter((s) => sealMatchesExportEditSubtipo(s, exportEditSellosSubtipo as ExportEditSellosSubtipo))
+            .forEach((s) => {
+              appendStockComment(
+                s,
+                `Edición exportación (${exportEditSellosSubtipo === "ASISTENCIA" ? "Asistencia" : "Interno"}) por ${usuario}.`
+              );
+              if (obs) appendStockComment(s, obs);
+            });
+        }
+      }
+      closeExportEditSellosPanel();
+      alert("SELLOS_ACTUALIZADOS");
+      render();
+    });
+    document.querySelectorAll<HTMLElement>("[data-export-edit-backdrop]").forEach((backdrop) => {
+      backdrop.addEventListener("click", (e) => {
+        if (e.target === backdrop) {
+          closeExportEditSellosPanel();
+          render();
+        }
       });
     });
   }
@@ -3979,12 +6352,60 @@ function bindEvents(): void {
   }
 
   if (currentScreen === "reporte") {
+    rfsWireShowEntries("stockShowEntries", "tablaReporteStock");
+
+    document.querySelector<HTMLInputElement>("#searchStock")?.addEventListener("input", (ev) => {
+      const term = ((ev.target as HTMLInputElement).value || "").trim().toLowerCase();
+      const table = document.querySelector<HTMLTableElement>("#tablaReporteStock");
+      if (!table) return;
+      table.querySelectorAll<HTMLTableRowElement>("tbody > tr").forEach((row) => {
+        if (!term) {
+          delete row.dataset.rfsBuscadorHidden;
+          return;
+        }
+        const text = (row.textContent || "").toLowerCase();
+        if (text.includes(term)) delete row.dataset.rfsBuscadorHidden;
+        else row.dataset.rfsBuscadorHidden = "1";
+      });
+      rfsRefreshShowEntries("tablaReporteStock", "stockShowEntries");
+    });
+
+    document.querySelector("#copyStockClipboard")?.addEventListener("click", async () => {
+      const table = document.querySelector<HTMLTableElement>("#tablaReporteStock");
+      if (!table) return;
+      const lines: string[] = [];
+      lines.push(
+        Array.from(table.querySelectorAll("thead th"))
+          .map((th) => (th.textContent || "").trim())
+          .join("\t")
+      );
+      table.querySelectorAll<HTMLTableRowElement>("tbody > tr").forEach((row) => {
+        if (row.style.display === "none") return;
+        lines.push(
+          Array.from(row.cells)
+            .map((td) => (td.textContent || "").trim())
+            .join("\t")
+        );
+      });
+      try {
+        await navigator.clipboard.writeText(lines.join("\n"));
+        alert("Tabla copiada al portapapeles.");
+      } catch {
+        alert("No se pudo copiar al portapapeles.");
+      }
+    });
+
     if (isManualDialogOpen) {
       document.querySelector<HTMLDialogElement>("#manualRegisterDialog")?.showModal();
     }
     if (isDevolucionDialogOpen) {
       document.querySelector<HTMLDialogElement>("#devolucionRechazoDialog")?.showModal();
       bindDevolucionDialogEvents();
+      bindDevolucionTableEvents();
+    }
+    if (isRepInternaDialogOpen) {
+      document.querySelector<HTMLDialogElement>("#repInternaDialog")?.showModal();
+      bindRepInternaDialogEvents();
     }
 
     const closeDevolucionWizard = (): void => {
@@ -3993,26 +6414,33 @@ function bindEvents(): void {
       isDevolucionDialogOpen = false;
       devolucionTipoMov = "";
       devolucionNuevoRandomRegens = 0;
+      resetDevSellosRegistradosNuevos();
       document.querySelector<HTMLDialogElement>("#devolucionRechazoDialog")?.close();
+      document.querySelector<HTMLDialogElement>("#devolucionImpactConfirmDialog")?.close();
     };
 
     document.querySelector("#openDevolucionRechazo")?.addEventListener("click", () => {
       isDevolucionDialogOpen = true;
       devolucionTipoMov = "";
       devolucionNuevoRandomRegens = 0;
+      resetDevSellosRegistradosNuevos();
+      render();
+    });
+
+    document.querySelector("#openRepInterna")?.addEventListener("click", () => {
+      resetRepInternaFormState();
+      isRepInternaDialogOpen = true;
       render();
     });
 
     document.querySelector("#devPickRechazo")?.addEventListener("click", () => {
+      resetDevSellosRegistradosNuevos();
       devolucionTipoMov = "RECHAZO";
       render();
     });
     document.querySelector("#devPickDevolucion")?.addEventListener("click", () => {
+      resetDevSellosRegistradosNuevos();
       devolucionTipoMov = "DEVOLUCION";
-      render();
-    });
-    document.querySelector("#devPickRepInterna")?.addEventListener("click", () => {
-      devolucionTipoMov = "REP_INTERNA";
       render();
     });
     document.querySelector("#closeDevolucionDialog")?.addEventListener("click", () => {
@@ -4048,7 +6476,7 @@ function bindEvents(): void {
       if (btnRegen) btnRegen.disabled = devolucionNuevoRandomRegens >= 3;
     });
 
-    document.querySelector("#confirmDevolucionRechazo")?.addEventListener("click", async () => {
+    document.querySelector("#confirmDevolucionRechazoLEGACY_DISABLED")?.addEventListener("click", async () => {
       const tipoMov = (document.querySelector<HTMLInputElement>("#devTipoMovHidden")?.value || "") as DevolucionTipoMov;
       const contenedor = (document.querySelector<HTMLSelectElement>("#devContenedor")?.value || "").trim();
       const naviera = (document.querySelector<HTMLInputElement>("#devNaviera")?.value || "").trim();
@@ -4109,6 +6537,7 @@ function bindEvents(): void {
           tipoContenedor: nvM?.tipoContenedor ?? "",
           fechaIngreso: nvM?.fechaIngreso ?? today,
           fechaSalida: nvM?.fechaSalida ?? "",
+          fechaInspeccion: today,
           tipoSello: oldSeal.tipoSello,
           selloDevuelto: codigoUsado,
           selloNuevo: "-",
@@ -4128,7 +6557,9 @@ function bindEvents(): void {
           evidenciaDevueltoDataUrl: repDataUrl,
           regresaSelloTxt: "SI",
           missingTxt: "NO APLICA",
-          repInternaEstado: estado
+          repInternaEstado: estado,
+          sellosPorTipo: oldSeal.tipoSello ? { [oldSeal.tipoSello.toUpperCase()]: codigoUsado } : {},
+          repInternaSubtipo: "INTERNO"
         });
         filteredSealRows = [...sealStockRows];
         closeDevolucionWizard();
@@ -4194,6 +6625,12 @@ function bindEvents(): void {
           newSeal.fechaDespachoContenedor = today;
           appendStockComment(newSeal, `Reposición por rechazo: ${motivo}`);
         }
+        const rolRech =
+          (document.querySelector<HTMLSelectElement>("#devRolReporteDanadoRech")?.value || "").trim() ||
+          (document.querySelector<HTMLSelectElement>("#devRolReporteDanadoDev")?.value || "").trim();
+        const nombreRech =
+          (document.querySelector<HTMLInputElement>("#devNombreReporteDanadoRech")?.value || "").trim() ||
+          (document.querySelector<HTMLInputElement>("#devNombreReporteDanadoDev")?.value || "").trim();
         devolucionReportRows.push({
           id: crypto.randomUUID(),
           fechaRegistro: today,
@@ -4207,6 +6644,7 @@ function bindEvents(): void {
           tipoContenedor: nvM?.tipoContenedor ?? "",
           fechaIngreso: nvM?.fechaIngreso ?? today,
           fechaSalida: nvM?.fechaSalida ?? "",
+          fechaInspeccion: today,
           tipoSello: oldSeal.tipoSello,
           selloDevuelto: codigoUsado,
           selloNuevo: nuevoCod || "-",
@@ -4226,7 +6664,17 @@ function bindEvents(): void {
           evidenciaEnviadoDataUrl: evidenciaNuevo,
           regresaSelloTxt: "NO",
           missingTxt: "SI",
-          requiereReposicionRechazo: reqRep
+          requiereReposicionRechazo: reqRep,
+          sellosPorTipo: (() => {
+            const m: Record<string, string> = {};
+            if (oldSeal.tipoSello) m[oldSeal.tipoSello.toUpperCase()] = codigoUsado;
+            if (nuevoCod && (newSeal?.tipoSello || oldSeal.tipoSello)) {
+              m[(newSeal?.tipoSello || oldSeal.tipoSello).toUpperCase()] = nuevoCod;
+            }
+            return m;
+          })(),
+          rolReporteDanado: (rolRech as DevolucionRechazoReportRow["rolReporteDanado"]) || "",
+          nombreReporteDanado: nombreRech
         });
         filteredSealRows = [...sealStockRows];
         closeDevolucionWizard();
@@ -4435,6 +6883,13 @@ function bindEvents(): void {
         if (regresaFisico && reposicion) appendStockComment(newSeal, "Reposicion: SI");
       }
 
+      const rolDev =
+        (document.querySelector<HTMLSelectElement>("#devRolReporteDanadoDev")?.value || "").trim() ||
+        (document.querySelector<HTMLSelectElement>("#devRolReporteDanadoRech")?.value || "").trim();
+      const nombreDev =
+        (document.querySelector<HTMLInputElement>("#devNombreReporteDanadoDev")?.value || "").trim() ||
+        (document.querySelector<HTMLInputElement>("#devNombreReporteDanadoRech")?.value || "").trim();
+
       devolucionReportRows.push({
         id: crypto.randomUUID(),
         fechaRegistro: today,
@@ -4448,6 +6903,7 @@ function bindEvents(): void {
         tipoContenedor: tipoContRep,
         fechaIngreso: nvMatch?.fechaIngreso ?? today,
         fechaSalida: nvMatch?.fechaSalida ?? "",
+        fechaInspeccion: today,
         tipoSello: tipoSello || oldSeal.tipoSello,
         selloDevuelto: codigoUsado,
         selloNuevo: nuevoCodigo || "-",
@@ -4470,7 +6926,16 @@ function bindEvents(): void {
         missingTxt: regresaFisico ? "NO APLICA" : "SI",
         turnoReposicion: reposicion && ingFromTurn ? ingFromTurn.turno : "",
         inspectorInternoSi: inspSi,
-        inspectorInternoNombre: inspNombre
+        inspectorInternoNombre: inspNombre,
+        sellosPorTipo: (() => {
+          const m: Record<string, string> = {};
+          const tOld = (tipoSello || oldSeal.tipoSello || "").toUpperCase();
+          if (tOld && codigoUsado) m[tOld] = codigoUsado;
+          if (nuevoCodigo && tOld) m[tOld] = nuevoCodigo;
+          return m;
+        })(),
+        rolReporteDanado: (rolDev as DevolucionRechazoReportRow["rolReporteDanado"]) || "",
+        nombreReporteDanado: nombreDev
       });
 
       if (nvMatch) {
@@ -4487,6 +6952,26 @@ function bindEvents(): void {
       render();
     });
 
+    document.querySelector("#confirmDevolucionRechazo")?.addEventListener("click", () => {
+      if (!validateDevolucionBeforeSave()) return;
+      document.querySelector<HTMLDialogElement>("#devolucionImpactConfirmDialog")?.showModal();
+    });
+    document.querySelector("#devolucionImpactConfirmNo")?.addEventListener("click", () => {
+      document.querySelector<HTMLDialogElement>("#devolucionImpactConfirmDialog")?.close();
+    });
+    document.querySelector("#devolucionImpactConfirmYes")?.addEventListener("click", () => {
+      document.querySelector<HTMLDialogElement>("#devolucionImpactConfirmDialog")?.close();
+      performDevolucionSave();
+    });
+
+    document.querySelector("#cancelRepInternaForm")?.addEventListener("click", () => {
+      closeRepInternaDialog();
+      render();
+    });
+    document.querySelector("#confirmRepInterna")?.addEventListener("click", () => {
+      performRepInternaSave();
+    });
+
     document.querySelector("#openManualRegister")?.addEventListener("click", () => {
       isManualDialogOpen = true;
       document.querySelector<HTMLDialogElement>("#manualRegisterDialog")?.showModal();
@@ -4496,6 +6981,37 @@ function bindEvents(): void {
       isManualDialogOpen = false;
       document.querySelector<HTMLDialogElement>("#manualRegisterDialog")?.close();
     });
+
+    const applyManualFilter = (): void => {
+      const codigoFiltro = (document.querySelector<HTMLInputElement>("#manualFiltroCodigo")?.value || "")
+        .trim()
+        .toLowerCase();
+      const navieraFiltro = (document.querySelector<HTMLSelectElement>("#manualFiltroNaviera")?.value || "").trim();
+      const tipoFiltro = (document.querySelector<HTMLSelectElement>("#manualFiltroTipoSello")?.value || "").trim();
+      const matches = sealStockRows.filter((s) => {
+        const okCod = codigoFiltro ? s.codigoSello.toLowerCase().includes(codigoFiltro) : true;
+        const okNav = navieraFiltro ? s.naviera === navieraFiltro : true;
+        const okTipo = tipoFiltro ? s.tipoSello === tipoFiltro : true;
+        return okCod && okNav && okTipo;
+      });
+      if (matches.length === 1) {
+        const m = matches[0];
+        const setSel = (id: string, val: string): void => {
+          const sel = document.querySelector<HTMLSelectElement>(`#${id}`);
+          if (sel && Array.from(sel.options).some((o) => o.value === val)) sel.value = val;
+        };
+        setSel("manualNaviera", m.naviera);
+        setSel("manualPatio", m.patio);
+        setSel("manualTipoSello", m.tipoSello);
+        const cod = document.querySelector<HTMLInputElement>("#manualCodigo");
+        if (cod) cod.value = m.codigoSello;
+        const caja = document.querySelector<HTMLInputElement>("#manualCaja");
+        if (caja) caja.value = String(m.caja);
+      }
+    };
+    document.querySelector("#manualFiltroCodigo")?.addEventListener("input", applyManualFilter);
+    document.querySelector("#manualFiltroNaviera")?.addEventListener("change", applyManualFilter);
+    document.querySelector("#manualFiltroTipoSello")?.addEventListener("change", applyManualFilter);
 
     document.querySelector("#saveManualRegister")?.addEventListener("click", () => {
       const naviera = (document.querySelector<HTMLSelectElement>("#manualNaviera")?.value || "").trim();
@@ -4538,57 +7054,100 @@ function bindEvents(): void {
     });
 
     document.querySelector("#applyReportFilter")?.addEventListener("click", () => {
+      const desde = (document.querySelector<HTMLInputElement>("#rfDesde")?.value || "").trim();
+      const hasta = (document.querySelector<HTMLInputElement>("#rfHasta")?.value || "").trim();
       const naviera = (document.querySelector<HTMLSelectElement>("#rfNaviera")?.value || "").trim().toLowerCase();
       const tipoSello = (document.querySelector<HTMLSelectElement>("#rfTipoSello")?.value || "").trim().toLowerCase();
       const patio = (document.querySelector<HTMLSelectElement>("#rfPatio")?.value || "").trim().toLowerCase();
       const codigo = (document.querySelector<HTMLInputElement>("#rfCodigo")?.value || "").trim().toLowerCase();
-      const actividad = (document.querySelector<HTMLSelectElement>("#rfActividad")?.value || "").trim() as SealActivity | "";
-      const danado = (document.querySelector<HTMLSelectElement>("#rfDanado")?.value || "").trim() as "SI" | "NO" | "";
+      const codigoLote = (document.querySelector<HTMLInputElement>("#rfCodigoLote")?.value || "").trim().toLowerCase();
+      const estatus = (document.querySelector<HTMLSelectElement>("#rfEstatus")?.value || "").trim() as SealEstatus | "";
 
       filteredSealRows = sealStockRows.filter((row) => {
+        const fecha = (row.fechaDespachoCaja || "").slice(0, 10);
+        const desdeOk = desde && fecha ? fecha >= desde : true;
+        const hastaOk = hasta && fecha ? fecha <= hasta : true;
         const navieraOk = naviera ? row.naviera.toLowerCase().includes(naviera) : true;
         const tipoOk = tipoSello ? row.tipoSello.toLowerCase().includes(tipoSello) : true;
         const patioOk = patio ? row.patio.toLowerCase().includes(patio) : true;
         const codigoOk = codigo ? row.codigoSello.toLowerCase().includes(codigo) : true;
-        const actividadOk = actividad ? row.actividad === actividad : true;
-        const danadoOk = danado ? row.danado === danado : true;
-        return navieraOk && tipoOk && patioOk && codigoOk && actividadOk && danadoOk;
+        const codigoLoteOk = codigoLote ? (row.sourceCodigoLote || "").toLowerCase().includes(codigoLote) : true;
+        const estatusOk = estatus ? deriveSealEstatus(row) === estatus : true;
+        return desdeOk && hastaOk && navieraOk && tipoOk && patioOk && codigoOk && codigoLoteOk && estatusOk;
       });
       reportPage = 1;
       render();
     });
 
-    document.querySelectorAll<HTMLButtonElement>("button[data-inhabilitar]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const row = sealStockRows.find((r) => r.id === btn.dataset.inhabilitar);
-        if (!row || row.danado !== "SI" || row.inhabilitado) return;
-        const obs = prompt("Observacion de inhabilitacion:");
-        const user = prompt("Usuario que inhabilita:");
-        if (!obs || !user) {
-          alert("OBSERVACION_Y_USUARIO_REQUERIDOS");
-          return;
+    document.querySelectorAll<HTMLSelectElement>("select[data-estatus]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const row = sealStockRows.find((r) => r.id === sel.dataset.estatus);
+        if (!row) return;
+        const newEstatus = sel.value as SealEstatus;
+        if (newEstatus === "INHABILITADO") {
+          const obs = prompt("Observación / motivo de inhabilitación (obligatorio):");
+          if (!obs || !obs.trim()) {
+            alert("La observación es obligatoria para inhabilitar.");
+            sel.value = deriveSealEstatus(row);
+            return;
+          }
+          const user = prompt("Usuario que inhabilita:") || "";
+          row.estatus = "INHABILITADO";
+          row.actividad = "ROTO";
+          row.danado = "SI";
+          row.inhabilitado = true;
+          row.observacionInhabilitacion = obs.trim();
+          row.usuarioInhabilitacion = user.trim();
+          appendStockComment(row, `Inhabilitado manualmente: ${obs.trim()}`);
+        } else if (newEstatus === "HABILITADO") {
+          row.estatus = "HABILITADO";
+          row.actividad = "LIBRE";
+          row.danado = "NO";
+          row.inhabilitado = false;
+          row.observacionInhabilitacion = "";
+          row.usuarioInhabilitacion = "";
+          row.usadoOrigen = "";
+        } else if (newEstatus === "ASISTENCIA") {
+          row.estatus = "ASISTENCIA";
+          row.actividad = "USADO";
+          row.usadoOrigen = "DP";
+        } else if (newEstatus === "REPOSICION_SELLO") {
+          row.estatus = "REPOSICION_SELLO";
+          row.actividad = "USADO";
+          row.usadoOrigen = "CL";
+        } else if (newEstatus === "EXPORTACION") {
+          row.estatus = "EXPORTACION";
+          row.actividad = "USADO";
+          row.usadoOrigen = "EXP";
         }
-        row.inhabilitado = true;
-        row.observacionInhabilitacion = obs;
-        row.usuarioInhabilitacion = user;
         filteredSealRows = [...sealStockRows];
         render();
       });
     });
 
-    document.querySelectorAll<HTMLSelectElement>("select[data-danado]").forEach((sel) => {
+    document.querySelectorAll<HTMLSelectElement>("select[data-actividad-ui]").forEach((sel) => {
       sel.addEventListener("change", () => {
-        const row = sealStockRows.find((r) => r.id === sel.dataset.danado);
+        const row = sealStockRows.find((r) => r.id === sel.dataset.actividadUi);
         if (!row) return;
-        row.danado = sel.value === "SI" ? "SI" : "NO";
-        if (row.danado === "SI") {
-          row.actividad = "ROTO";
-        }
-        if (row.danado === "NO") {
-          row.actividad = row.actividad === "ROTO" ? "LIBRE" : row.actividad;
-          row.inhabilitado = false;
-          row.observacionInhabilitacion = "";
-          row.usuarioInhabilitacion = "";
+        const newUI = sel.value as SealActividadUI;
+        if (newUI === "DANADO") {
+          const obs = prompt("Observación / motivo (obligatorio para Dañado):");
+          if (!obs || !obs.trim()) {
+            alert("La observación es obligatoria para marcar Dañado.");
+            sel.value = deriveSealActividadUI(row);
+            return;
+          }
+          const user = prompt("Usuario que registra:") || "";
+          applySealActividadUI(row, "DANADO");
+          row.observacionInhabilitacion = obs.trim();
+          row.usuarioInhabilitacion = user.trim();
+          appendStockComment(row, `Marcado Dañado: ${obs.trim()}`);
+        } else {
+          applySealActividadUI(row, newUI);
+          if (newUI === "LIBRE") {
+            row.observacionInhabilitacion = "";
+            row.usuarioInhabilitacion = "";
+          }
         }
         filteredSealRows = [...sealStockRows];
         render();
@@ -4637,7 +7196,8 @@ function bindEvents(): void {
       naviera: (document.querySelector<HTMLSelectElement>("#fNaviera")?.value || "").trim(),
       tipoPatio: (document.querySelector<HTMLSelectElement>("#fTipoPatio")?.value || "").trim(),
       tipoSello: (document.querySelector<HTMLSelectElement>("#fTipoSello")?.value || "").trim(),
-      estado: (document.querySelector<HTMLSelectElement>("#fEstado")?.value || "").trim() as LotState | ""
+      estado: (document.querySelector<HTMLSelectElement>("#fEstado")?.value || "").trim() as LotState | "",
+      codigoLote: (document.querySelector<HTMLInputElement>("#fCodigoLote")?.value || "").trim()
     };
     applyCargaFilters();
     cargaPage = 1;
@@ -4840,8 +7400,14 @@ function bindEvents(): void {
   document.querySelector("#confirmWarehouse")?.addEventListener("click", () => {
     const selectedRows = lots.filter((r) => selectedLotIds.has(r.id));
     const destino = (document.querySelector<HTMLSelectElement>("#warehousePatioDestino")?.value || "").trim();
+    const enviadoPor = (document.querySelector<HTMLSelectElement>("#warehouseEnviadoPor")?.value || "").trim();
+    const solicitadoPor = (document.querySelector<HTMLSelectElement>("#warehouseSolicitadoPor")?.value || "").trim();
     if (!destino || selectedRows.some((row) => normalizePatioKey(row.patio) === normalizePatioKey(destino))) {
       alert("INVALID_TRANSFER");
+      return;
+    }
+    if (!enviadoPor || !solicitadoPor) {
+      alert("Seleccione 'Enviado por' y 'Solicitado por'.");
       return;
     }
     selectedRows.forEach((row) => {
@@ -4851,7 +7417,7 @@ function bindEvents(): void {
     applyCargaFilters();
     clampCargaPage();
     isWarehouseDialogOpen = false;
-    alert("TRANSFER_SUCCESS");
+    alert(`TRANSFER_SUCCESS — Enviado por: ${enviadoPor} | Solicitado por: ${solicitadoPor}`);
     render();
   });
 
@@ -4884,18 +7450,6 @@ function bindEvents(): void {
       dispatchRows.splice(idx, 1);
       isDispatchDialogOpen = true;
       render();
-    });
-  });
-
-  document.querySelectorAll<HTMLButtonElement>("button[data-unique]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const idx = Number(btn.dataset.unique);
-      const row = dispatchRows[idx];
-      if (!row.codigoLote) {
-        alert("Seleccione el codigo de lote primero.");
-        return;
-      }
-      alert(`Codigos unicos habilitados para lote ${row.codigoLote}.`);
     });
   });
 
@@ -4944,7 +7498,9 @@ function bindEvents(): void {
       const lot = lots.find((l) => l.codigoLote === row.codigoLote && l.estado === "DISPONIBLE");
       if (lot) {
         lot.estado = "DESPACHADO";
-        lot.bodega = `Despachado a ${row.despachadoA}`;
+        lot.despachoPersona = row.despachadoA;
+        lot.despachoSolicitadoPor = row.solicitadoPor;
+        lot.despachoGaritaDeposito = row.depositoDestino;
         const series = expandSerieRange(lot.secuenciaInicial, lot.secuenciaFinal);
         for (const seq of series) {
           sealStockRows.push({
