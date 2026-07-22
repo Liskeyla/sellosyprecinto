@@ -1,13 +1,15 @@
 {
-  "name": "dms-seals-frontend-module",
+  "name": "sellosyprecinto",
   "version": "1.0.0",
   "private": true,
   "type": "module",
+  "description": "Módulo DMS Sellos y Precintos — versión actual (única carpeta de la app).",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 8080",
     "build": "tsc -p tsconfig.json && vite build",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "preview": "vite preview --host 0.0.0.0 --port 8080"
   },
   "devDependencies": {
     "typescript": "^5.9.3",

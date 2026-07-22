@@ -1,28 +1,19 @@
-# Modulo Frontend DMS Sellos y Precintos
+# Sellos y Precintos (DMS)
 
-Implementacion frontend agnostica para gestionar el ciclo de vida completo de sellos/precintos:
+**Esta es la única carpeta de la app.** No uses `sellos-web` ni `_restore_sellos_final` (ya eliminados).
 
-- Registro unico por serial.
-- Inventario en tiempo real por ubicacion.
-- Validaciones de transicion por estado.
-- Trazabilidad de movimientos.
-- Manejo de excepciones (rechazo, perdida, inconsistencias).
-- Dashboard y reportes de auditoria.
+## Arranque
 
-## Estructura
+```bash
+cd sellosyprecinto
+npm install
+npm run dev
+```
 
-- `src/routes.ts`: navegacion y permisos por rol.
-- `src/stateMachine.ts`: matriz de transiciones y reglas de estado.
-- `src/validations.ts`: validaciones funcionales de negocio.
-- `src/services/*`: capa de consumo REST desacoplada.
-- `src/views/*`: view-models de pantallas operativas y dashboard.
-- `tests/*`: pruebas unitarias/integracion ligera.
-
-## Integracion sugerida
-
-Conectar estos view-models y servicios a los componentes UI de tu framework actual (React/Vue/Angular) y mapear endpoints reales del backend DMS.
+Abre: http://localhost:8080/
 
 ## Scripts
 
-- `npm run build`: compila TypeScript.
-- `npm test`: ejecuta pruebas con Vitest.
+- `npm run dev` — desarrollo (puerto 8080)
+- `npm run build` — build de producción
+- `npm test` — pruebas Vitest
